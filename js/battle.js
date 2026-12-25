@@ -531,6 +531,11 @@
           this.syncMediaControlButtons();
           return;
         }
+        // Optimistic UI: show connecting ON state instantly while permission prompt resolves
+        this.el.btnToggleCam.classList.add('is-on');
+        this.el.btnToggleCam.classList.remove('is-off');
+        this.el.btnToggleCam.setAttribute('aria-pressed', 'true');
+        if (this.el.camStatePill) this.el.camStatePill.textContent = '...';
         try {
           const camStream = await navigator.mediaDevices.getUserMedia({
             video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
@@ -571,6 +576,11 @@
           this.syncMediaControlButtons();
           return;
         }
+        // Optimistic UI: show connecting ON state instantly while permission prompt resolves
+        this.el.btnToggleMic.classList.add('is-on');
+        this.el.btnToggleMic.classList.remove('is-off');
+        this.el.btnToggleMic.setAttribute('aria-pressed', 'true');
+        if (this.el.micStatePill) this.el.micStatePill.textContent = '...';
         try {
           const micStream = await navigator.mediaDevices.getUserMedia({
             video: false,

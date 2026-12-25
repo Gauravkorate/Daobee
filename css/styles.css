@@ -94,7 +94,6 @@ body {
   height: 620px;
   transform: translateX(-50%);
   background: radial-gradient(circle, rgba(255, 184, 0, 0.16) 0%, rgba(56, 232, 176, 0.06) 42%, transparent 72%);
-  filter: blur(20px);
 }
 
 /* Shared View Shell */
@@ -2081,5 +2080,22 @@ button:disabled {
 
   .profile-stats-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  /* Avoid expensive GPU blur compositing on mobile for smooth FPS & fast Lighthouse LCP */
+  .hero-card,
+  .auth-card,
+  .tier-card,
+  .arena-overlay,
+  .overlay-card,
+  .modal-dialog,
+  .topbar,
+  .lobby-hud {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .arena-overlay {
+    background: rgba(8, 11, 20, 0.9);
   }
 }

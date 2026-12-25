@@ -558,6 +558,23 @@
     forgotPasswordNote.hidden = !forgotPasswordNote.hidden;
   });
 
+  function setButtonBusy(btn, busy, busyLabel) {
+    if (!btn) return;
+    if (busy) {
+      if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+      if (busyLabel) btn.textContent = busyLabel;
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+    } else {
+      if (btn.dataset.origLabel) {
+        btn.textContent = btn.dataset.origLabel;
+        delete btn.dataset.origLabel;
+      }
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+  }
+
   loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearAlert(loginAlert);
@@ -565,6 +582,7 @@
 
     const email = document.getElementById('login-email').value;
     const password = document.getElementById('login-password').value;
+    setButtonBusy(btnLoginSubmit, true, 'Signing in...');
     try {
       const res = await window.DaobeeStore.logIn({ email, password });
       if (res.mfaRequired) {
@@ -579,6 +597,8 @@
       navigateTo('lobby');
     } catch (err) {
       showAlert(loginAlert, err.message || 'Unable to log in. Please try again.');
+    } finally {
+      setButtonBusy(btnLoginSubmit, false);
     }
   });
 
@@ -611,6 +631,8 @@
     const name = document.getElementById('signup-name').value;
     const email = document.getElementById('signup-email').value;
     const password = document.getElementById('signup-password').value;
+    const submitBtn = signupForm.querySelector('button[type="submit"]');
+    setButtonBusy(submitBtn, true, 'Creating account...');
     try {
       await window.DaobeeStore.signUp({ name, email, password, ageConfirmed: true });
       signupForm.reset();
@@ -618,16 +640,21 @@
       navigateTo('lobby');
     } catch (err) {
       showAlert(signupAlert, err.message || 'Unable to create account. Please try again.');
+    } finally {
+      setButtonBusy(submitBtn, false);
     }
   });
 
   btnGuestPlay.addEventListener('click', async () => {
     clearAlert(loginAlert);
+    setButtonBusy(btnGuestPlay, true, 'Entering Hive...');
     try {
       await window.DaobeeStore.loginAsGuest();
       navigateTo('lobby');
     } catch (err) {
       showAlert(loginAlert, err.message || 'Could not start guest session.');
+    } finally {
+      setButtonBusy(btnGuestPlay, false);
     }
   });
 
@@ -636,10 +663,13 @@
   btnAlertDeposit.addEventListener('click', () => openWalletModal('deposit'));
   btnOpenProfile.addEventListener('click', () => openProfileModal());
 
-  btnLobbySignout.addEventListener('click', async () => {
+  btnLobbySignout.addEventListener('click', () => {
+    // Optimistic sign out: update UI immediately while server clears HttpOnly cookie
     battleInstance?.disconnectSocket();
-    await window.DaobeeStore.signOut();
-    navigateTo('auth');
+    window.DaobeeStore.setSessionCache(null);
+    updateLandingSessionNote();
+    navigateTo('daobee');
+    window.DaobeeStore.signOut().catch(() => {});
   });
 
   tierButtons.forEach((btn) => {
@@ -679,7 +709,14 @@
 
     const amount = Number(depositAmountInput.value);
     const method = depositMethodSelect.value;
-    const res = await window.DaobeeStore.deposit(amount, method);
+    const submitBtn = depositForm.querySelector('button[type="submit"]');
+    setButtonBusy(submitBtn, true, 'Processing...');
+    let res;
+    try {
+      res = await window.DaobeeStore.deposit(amount, method);
+    } finally {
+      setButtonBusy(submitBtn, false);
+    }
     if (!res.ok) {
       showInlineFeedback(walletFeedback, res.error, false);
       return;
@@ -728,7 +765,14 @@
 
     const amount = Number(withdrawAmountInput.value);
     const upi = withdrawUpiInput.value;
-    const res = await window.DaobeeStore.withdraw(amount, upi);
+    const submitBtn = withdrawForm.querySelector('button[type="submit"]');
+    setButtonBusy(submitBtn, true, 'Requesting payout...');
+    let res;
+    try {
+      res = await window.DaobeeStore.withdraw(amount, upi);
+    } finally {
+      setButtonBusy(submitBtn, false);
+    }
     if (!res.ok) {
       showInlineFeedback(walletFeedback, res.error, false);
       return;
@@ -745,21 +789,32 @@
     );
   });
 
-  // Profile Modal Events
+  // Profile Modal Events (Optimistic UI updates with automatic rollback on failure)
   profilePhotoInput.addEventListener('change', async () => {
     const file = profilePhotoInput.files?.[0];
     if (!file) return;
     clearAlert(profilePhotoError);
+    const prev = window.DaobeeStore.getSession();
     try {
       const dataUrl = await processAvatarImage(file);
+      if (prev) {
+        window.DaobeeStore.setSessionCache({ ...prev, avatarUrl: dataUrl });
+        syncAllSessionViews();
+        renderProfileModal();
+      }
       const res = await window.DaobeeStore.updateAvatar({
         avatarDataUrl: dataUrl,
-        avatarEmoji: window.DaobeeStore.getSession()?.avatarEmoji || '🐝',
+        avatarEmoji: prev?.avatarEmoji || '🐝',
       });
       if (!res.ok) throw new Error(res.error);
       syncAllSessionViews();
       renderProfileModal();
     } catch (err) {
+      if (prev) {
+        window.DaobeeStore.setSessionCache(prev);
+        syncAllSessionViews();
+        renderProfileModal();
+      }
       showAlert(profilePhotoError, err?.message || 'Could not use that image.');
     } finally {
       profilePhotoInput.value = '';
@@ -767,15 +822,34 @@
   });
 
   btnRemovePhoto.addEventListener('click', async () => {
-    const currentEmoji = window.DaobeeStore.getSession()?.avatarEmoji || '🐝';
-    await window.DaobeeStore.updateAvatar({ removePhoto: true, avatarEmoji: currentEmoji });
+    const prev = window.DaobeeStore.getSession();
+    const currentEmoji = prev?.avatarEmoji || '🐝';
+    if (prev) {
+      window.DaobeeStore.setSessionCache({ ...prev, avatarUrl: '', avatarEmoji: currentEmoji });
+      syncAllSessionViews();
+      renderProfileModal();
+    }
+    const res = await window.DaobeeStore.updateAvatar({ removePhoto: true, avatarEmoji: currentEmoji });
+    if (!res.ok && prev) {
+      window.DaobeeStore.setSessionCache(prev);
+    }
     syncAllSessionViews();
     renderProfileModal();
   });
 
   presetAvatarButtons.forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await window.DaobeeStore.updateAvatar({ removePhoto: true, avatarEmoji: btn.dataset.emoji || '🐝' });
+      const prev = window.DaobeeStore.getSession();
+      const nextEmoji = btn.dataset.emoji || '🐝';
+      if (prev) {
+        window.DaobeeStore.setSessionCache({ ...prev, avatarUrl: '', avatarEmoji: nextEmoji });
+        syncAllSessionViews();
+        renderProfileModal();
+      }
+      const res = await window.DaobeeStore.updateAvatar({ removePhoto: true, avatarEmoji: nextEmoji });
+      if (!res.ok && prev) {
+        window.DaobeeStore.setSessionCache(prev);
+      }
       syncAllSessionViews();
       renderProfileModal();
     });
@@ -908,6 +982,10 @@
 
   // Async Boot from Server
   async function boot() {
+    // Activate non-render-blocking Google Fonts stylesheet without inline JS (CSP-safe)
+    const gfLink = document.getElementById('google-fonts-css');
+    if (gfLink) gfLink.media = 'all';
+
     window.DaobeeValidation.init(document);
     setupDialogLightDismissFallback();
 

@@ -12,6 +12,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const { createDatabase, DAILY_FREE_GAMES } = require('./backend/db');
 const {
@@ -143,6 +144,7 @@ function createAppServer(options = {}) {
   const secret = loadOrCreateSecret(dataDir);
   const db = createDatabase(dataDir);
   const limiter = new RateLimiter();
+  const staticCache = new Map();
   const matchmaker = createMatchmaker({
     db,
     options: {
@@ -236,6 +238,10 @@ function createAppServer(options = {}) {
   }
 
   function getClientIp(req) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      return xff.split(',')[0].trim();
+    }
     return req.socket?.remoteAddress || 'unknown';
   }
 
@@ -872,15 +878,50 @@ function createAppServer(options = {}) {
       return;
     }
 
-    fs.readFile(target.full, (err, data) => {
-      if (err) {
+    fs.stat(target.full, (statErr, stat) => {
+      if (statErr || !stat.isFile()) {
         sendText(req, res, 404, 'Not Found');
         return;
       }
-      const csrfCookie = target.ext === '.html' ? ensureCsrfCookieHeader(req) : null;
-      const extra = { 'Content-Type': MIME[target.ext] };
-      if (csrfCookie) extra['Set-Cookie'] = csrfCookie;
-      sendText(req, res, 200, data, extra);
+
+      const sendCached = (entry) => {
+        const acceptGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+        const body = acceptGzip ? entry.gzip : entry.raw;
+        const isAsset = target.ext === '.css' || target.ext === '.js';
+        const extra = {
+          'Content-Type': MIME[target.ext],
+          'Content-Length': body.length,
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': isAsset ? 'public, max-age=300, stale-while-revalidate=3600' : 'no-store',
+        };
+        if (acceptGzip) extra['Content-Encoding'] = 'gzip';
+        if (target.ext === '.html') {
+          const csrfCookie = ensureCsrfCookieHeader(req);
+          if (csrfCookie) extra['Set-Cookie'] = csrfCookie;
+        }
+        res.writeHead(200, securityHeaders(req, extra));
+        res.end(req.method === 'HEAD' ? undefined : body);
+      };
+
+      const cached = staticCache.get(target.full);
+      if (cached && cached.mtimeMs === stat.mtimeMs) {
+        sendCached(cached);
+        return;
+      }
+
+      fs.readFile(target.full, (err, raw) => {
+        if (err) {
+          sendText(req, res, 404, 'Not Found');
+          return;
+        }
+        const entry = {
+          raw,
+          gzip: zlib.gzipSync(raw, { level: 6 }),
+          mtimeMs: stat.mtimeMs,
+        };
+        staticCache.set(target.full, entry);
+        sendCached(entry);
+      });
     });
   });
 
