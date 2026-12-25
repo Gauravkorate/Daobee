@@ -196,6 +196,28 @@ async function run() {
     const { createPgDatabase } = require('../backend/db_pg');
     assert.strictEqual(typeof createPgDatabase, 'function', 'PostgreSQL adapter exports createPgDatabase');
 
+    // Regression guard: ensure js/battle.js defines clamp() and runs updateMeterUI() cleanly in VM
+    const vm = require('vm');
+    const battleSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'battle.js'), 'utf8');
+    const makeFakeEl = () => ({
+      textContent: '',
+      hidden: false,
+      style: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      removeAttribute() {},
+      getBoundingClientRect: () => ({ width: 300, height: 36 }),
+      getContext: () => ({ setTransform() {}, clearRect() {}, beginPath() {}, roundRect() {}, fill() {} }),
+    });
+    const fakeWindow = { location: { protocol: 'http:', host: '127.0.0.1' }, matchMedia: () => ({ matches: false }) };
+    const fakeDoc = { getElementById: () => makeFakeEl(), body: { classList: { contains: () => false } } };
+    const ctx = { window: fakeWindow, document: fakeDoc, performance: { now: () => 0 }, console };
+    fakeWindow.DaobeeAntiCheat = class { reset() {} analyzeFrame() { return { metrics: null }; } };
+    vm.runInNewContext(battleSrc, ctx, { filename: 'js/battle.js' });
+    const inst = new fakeWindow.DaobeeBattle({});
+    inst.updateMeterUI();
+    inst.renderLocalWave();
+
     // ID wiring check on index.html
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const htmlIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));

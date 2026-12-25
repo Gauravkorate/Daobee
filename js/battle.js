@@ -8,6 +8,10 @@
     100: { amount: 100, duration: 17, prize: 200, name: 'Mega Roar' },
   };
 
+  function clamp(v, min, max) {
+    return Math.min(max, Math.max(min, v));
+  }
+
   class DaobeeBattle {
     constructor(callbacks = {}) {
       this.callbacks = callbacks;
@@ -113,6 +117,11 @@
       this.lastFrameTime = 0;
       this.lastTelemetrySentAt = 0;
       this.rafId = null;
+
+      this.waveWidth = 300;
+      this.waveHeight = 36;
+      this.remoteWidth = 480;
+      this.remoteHeight = 360;
     }
 
     static getTierConfig(amount) {
@@ -382,6 +391,9 @@
         }
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         this.audioContext = new AudioCtx();
+        if (this.audioContext.state === 'suspended') {
+          this.audioContext.resume().catch(() => {});
+        }
         const source = this.audioContext.createMediaStreamSource(stream);
         this.analyser = this.audioContext.createAnalyser();
         this.analyser.fftSize = 2048;
@@ -451,6 +463,7 @@
       this.el.btnToggleMic.classList.toggle('is-off', !micActive);
       this.el.btnToggleMic.setAttribute('aria-pressed', String(micActive));
       if (this.el.micStatePill) this.el.micStatePill.textContent = micActive ? 'ON' : 'OFF';
+      if (this.el.btnDemoShout) this.el.btnDemoShout.hidden = micActive;
 
       if (micActive) {
         this.el.localMicStatus.textContent = 'MIC LIVE';
@@ -702,6 +715,9 @@
         case 'shout_start':
           this.phase = 'shouting';
           this.antiCheat.reset();
+          if (this.audioContext?.state === 'suspended') {
+            this.audioContext.resume().catch(() => {});
+          }
           this.localPeakDb = 0;
           this.remotePeakDb = 0;
           this.remainingTime = Number(msg.durationSec) || this.tier.duration;
@@ -787,6 +803,8 @@
 
       const waveRect = this.el.localWaveCanvas.getBoundingClientRect();
       if (waveRect.width > 0 && waveRect.height > 0) {
+        this.waveWidth = waveRect.width;
+        this.waveHeight = waveRect.height;
         this.el.localWaveCanvas.width = Math.round(waveRect.width * dpr);
         this.el.localWaveCanvas.height = Math.round(waveRect.height * dpr);
         this.localWaveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -794,6 +812,8 @@
 
       const remoteRect = this.el.remoteCanvas.getBoundingClientRect();
       if (remoteRect.width > 0 && remoteRect.height > 0) {
+        this.remoteWidth = remoteRect.width;
+        this.remoteHeight = remoteRect.height;
         this.el.remoteCanvas.width = Math.round(remoteRect.width * dpr);
         this.el.remoteCanvas.height = Math.round(remoteRect.height * dpr);
         this.remoteCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -906,9 +926,8 @@
 
     renderLocalWave() {
       const ctx = this.localWaveCtx;
-      const rect = this.el.localWaveCanvas.getBoundingClientRect();
-      const w = rect.width || 300;
-      const h = rect.height || 36;
+      const w = this.waveWidth || 300;
+      const h = this.waveHeight || 36;
       ctx.clearRect(0, 0, w, h);
 
       const bars = 28;
@@ -931,9 +950,8 @@
 
     renderRemoteCanvas() {
       const ctx = this.remoteCtx;
-      const rect = this.el.remoteCanvas.getBoundingClientRect();
-      const w = rect.width || 480;
-      const h = rect.height || 360;
+      const w = this.remoteWidth || 480;
+      const h = this.remoteHeight || 360;
       ctx.clearRect(0, 0, w, h);
 
       const hue = this.opponent.hue || 195;
