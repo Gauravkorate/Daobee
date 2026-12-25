@@ -113,7 +113,7 @@ const CSP = [
 ].join('; ');
 
 function createAppServer(options = {}) {
-  const host = options.host || process.env.HOST || '127.0.0.1';
+  const host = options.host || process.env.HOST || (process.env.RENDER ? '0.0.0.0' : '127.0.0.1');
   const port = Number(options.port ?? process.env.PORT ?? 4173);
   const dataDir = options.dataDir || process.env.DATA_DIR || path.join(ROOT, 'data');
 
@@ -123,6 +123,9 @@ function createAppServer(options = {}) {
       .map((s) => s.trim())
       .filter(Boolean),
   );
+  if (process.env.RENDER_EXTERNAL_URL) {
+    allowedOrigins.add(process.env.RENDER_EXTERNAL_URL.trim().replace(/\/+$/, ''));
+  }
 
   let iceServers = [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -720,7 +723,11 @@ function createAppServer(options = {}) {
 
       if (isRuPayXConfigured()) {
         const orderId = generateOrderId();
-        const publicBase = String(process.env.PUBLIC_BASE_URL || `http://${req.headers.host || `localhost:${port}`}`).replace(/\/+$/, '');
+        const publicBase = String(
+          process.env.PUBLIC_BASE_URL ||
+          process.env.RENDER_EXTERNAL_URL ||
+          `http://${req.headers.host || `localhost:${port}`}`,
+        ).replace(/\/+$/, '');
         const redirectUrl = `${publicBase}/api/wallet/return?order_id=${encodeURIComponent(orderId)}`;
         const gwRes = await createRuPayXOrder({
           amount: body.amount,
