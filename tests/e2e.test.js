@@ -211,12 +211,42 @@ async function run() {
     });
     const fakeWindow = { location: { protocol: 'http:', host: '127.0.0.1' }, matchMedia: () => ({ matches: false }) };
     const fakeDoc = { getElementById: () => makeFakeEl(), body: { classList: { contains: () => false } } };
-    const ctx = { window: fakeWindow, document: fakeDoc, performance: { now: () => 0 }, console };
+    const ctx = {
+      window: fakeWindow,
+      document: fakeDoc,
+      performance: { now: () => 0 },
+      console,
+      Float32Array,
+      Math,
+      Number,
+      Boolean,
+      String,
+      Array,
+      Object,
+      JSON,
+      WebSocket: { OPEN: 1, CONNECTING: 0 },
+    };
     fakeWindow.DaobeeAntiCheat = class { reset() {} analyzeFrame() { return { metrics: null }; } };
     vm.runInNewContext(battleSrc, ctx, { filename: 'js/battle.js' });
     const inst = new fakeWindow.DaobeeBattle({});
     inst.updateMeterUI();
     inst.renderLocalWave();
+
+    const sentPackets = [];
+    inst.ws = { readyState: 1, send: (raw) => sentPackets.push(JSON.parse(raw)) };
+    inst.hasLiveMic = true;
+    inst.micEnabled = true;
+    inst.audioContext = { sampleRate: 48000, state: 'running' };
+    inst.timeData = new Float32Array(2048).fill(0.1);
+    inst.freqData = new Float32Array(1024).fill(-40);
+    inst.analyser = { getFloatTimeDomainData() {}, getFloatFrequencyData() {} };
+    inst.phase = 'shouting';
+    inst.lastTelemetrySentAt = 0;
+    inst.sampleAndStreamLocal(0.05, 1000);
+    assert.strictEqual(sentPackets.length, 1, 'Live mic sends telemetry immediately');
+    assert.strictEqual(sentPackets[0].hasLiveMic, true, 'hasLiveMic must be boolean true, not Float32Array');
+    assert.ok(JSON.stringify(sentPackets[0]).length < 300, 'Telemetry packet must stay compact');
+    assert.ok(sentPackets[0].currentDb > 30, 'Live mic dB rises above floor');
 
     // ID wiring check on index.html
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');

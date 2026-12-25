@@ -279,6 +279,7 @@
       this.remotePeakDb = 0;
       this.remainingTime = this.tier.duration;
       this.elapsed = 0;
+      this.lastTelemetrySentAt = 0;
       this.hasRemoteVideoStream = false;
       this.phase = 'matching';
 
@@ -768,6 +769,7 @@
           }
           this.localPeakDb = 0;
           this.remotePeakDb = 0;
+          this.lastTelemetrySentAt = 0;
           this.remainingTime = Number(msg.durationSec) || this.tier.duration;
           this.setOverlay('none');
           this.el.battleStatus.textContent = 'SHOUT NOW! (1 VOICE ONLY)';
@@ -888,7 +890,7 @@
 
     sampleAndStreamLocal(dt, nowMs) {
       let micDb = 30;
-      const liveMicReady = this.hasLiveMic && this.micEnabled && this.analyser && this.timeData && this.freqData;
+      const liveMicReady = Boolean(this.hasLiveMic && this.micEnabled && this.analyser && this.timeData && this.freqData);
 
       if (liveMicReady) {
         this.analyser.getFloatTimeDomainData(this.timeData);
@@ -901,7 +903,7 @@
         }
         const rms = Math.sqrt(sumSquares / this.timeData.length);
         const dbfs = 20 * Math.log10(Math.max(rms, 0.0008));
-        micDb = clamp(96 + dbfs * 1.15, 30, 116);
+        micDb = clamp(100 + dbfs * 1.15, 30, 116);
       }
 
       if (this.demoShoutActive) {
