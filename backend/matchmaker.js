@@ -114,6 +114,21 @@ function createMatchmaker({ db, options = {} }) {
   const userToSocket = new Map();
   const activeMatches = new Map();
   const pairingLocks = new Set();
+  const postCallPeers = new Map();
+
+  function endPostCall(ws) {
+    const info = postCallPeers.get(ws);
+    if (!info) return;
+    postCallPeers.delete(ws);
+    if (info.peerWs) {
+      postCallPeers.delete(info.peerWs);
+      info.peerWs.send({
+        type: 'call_ended',
+        byPeer: true,
+        message: `${ws.user?.name || 'Opponent'} ended the call.`,
+      });
+    }
+  }
 
   function getRoomCounts() {
     return {
@@ -309,6 +324,8 @@ function createMatchmaker({ db, options = {} }) {
       await db.writeAudit(match.p2.userId, p2Cheated ? 'match_dq' : `match_${p2Outcome}`);
     }
 
+    const keepCallOpen = !match.isBot && !forfeitSlot && Boolean(match.p1.ws && match.p2?.ws);
+
     match.p1.ws.send({
       type: 'match_result',
       matchId: match.id,
@@ -324,6 +341,7 @@ function createMatchmaker({ db, options = {} }) {
       remotePeak: p2Peak,
       remoteAvg: p2Avg,
       opponentName: match.p2.publicInfo.name,
+      callActive: keepCallOpen,
       profile: dbRes.p1Profile,
     });
 
@@ -343,6 +361,7 @@ function createMatchmaker({ db, options = {} }) {
         remotePeak: p1Peak,
         remoteAvg: p1Avg,
         opponentName: match.p1.publicInfo.name,
+        callActive: keepCallOpen,
         profile: dbRes.p2Profile,
       });
     }
@@ -350,6 +369,10 @@ function createMatchmaker({ db, options = {} }) {
     socketToMatch.delete(match.p1.ws);
     if (!match.isBot && match.p2.ws) socketToMatch.delete(match.p2.ws);
     activeMatches.delete(match.id);
+    if (keepCallOpen) {
+      postCallPeers.set(match.p1.ws, { peerWs: match.p2.ws, peerName: match.p2.publicInfo.name });
+      postCallPeers.set(match.p2.ws, { peerWs: match.p1.ws, peerName: match.p1.publicInfo.name });
+    }
     broadcastRoomCounts();
   }
 
@@ -637,6 +660,7 @@ function createMatchmaker({ db, options = {} }) {
               return;
             }
             removeFromAllQueues(ws);
+            endPostCall(ws);
             queues[tierAmount].push(ws);
             ws.send({ type: 'queue_joined', tier: TIERS[tierAmount], queueSize: queues[tierAmount].length });
             broadcastRoomCounts();
@@ -645,6 +669,7 @@ function createMatchmaker({ db, options = {} }) {
           }
 
           case 'cancel_queue': {
+            endPostCall(ws);
             await handleCancelOrLeave(ws, false);
             ws.send({ type: 'queue_cancelled' });
             break;
@@ -654,6 +679,7 @@ function createMatchmaker({ db, options = {} }) {
             if (socketToMatch.has(ws)) return;
             const tierAmount = Number(msg.tier);
             if (!TIERS[tierAmount]) return;
+            endPostCall(ws);
             removeFromAllQueues(ws);
             await createBotMatchForPlayer(ws, tierAmount);
             break;
@@ -663,15 +689,21 @@ function createMatchmaker({ db, options = {} }) {
           case 'webrtc_answer':
           case 'webrtc_ice': {
             const active = socketToMatch.get(ws);
-            if (!active || active.match.isBot) return;
-            const peer = active.slot === 'p1' ? active.match.p2 : active.match.p1;
-            if (!peer?.ws) return;
-            // Relay strictly between the two paired players in this match (BOLA-safe)
-            peer.ws.send({
+            const peerWs = active
+              ? (!active.match.isBot ? (active.slot === 'p1' ? active.match.p2?.ws : active.match.p1?.ws) : null)
+              : postCallPeers.get(ws)?.peerWs;
+            if (!peerWs) return;
+            // Relay strictly between the two paired players in this match or post-match call (BOLA-safe)
+            peerWs.send({
               type: msg.type,
-              matchId: active.match.id,
+              matchId: active?.match?.id || null,
               payload: msg.payload,
             });
+            break;
+          }
+
+          case 'end_call': {
+            endPostCall(ws);
             break;
           }
 
@@ -723,6 +755,7 @@ function createMatchmaker({ db, options = {} }) {
           }
 
           case 'leave_match': {
+            endPostCall(ws);
             await handleCancelOrLeave(ws, false);
             break;
           }
@@ -740,6 +773,7 @@ function createMatchmaker({ db, options = {} }) {
       if (userToSocket.get(ws.user.id) === ws) {
         userToSocket.delete(ws.user.id);
       }
+      endPostCall(ws);
       handleCancelOrLeave(ws, true).catch(() => {});
     });
   }

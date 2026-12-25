@@ -88,6 +88,9 @@
   const btnMatchAi = document.getElementById('btn-match-ai');
   const btnCancelMatch = document.getElementById('btn-cancel-match');
   const btnRematch = document.getElementById('btn-rematch');
+  const btnContinueTalk = document.getElementById('btn-continue-talk');
+  const btnShowResult = document.getElementById('btn-show-result');
+  const btnEndCall = document.getElementById('btn-end-call');
   const btnChangeRoom = document.getElementById('btn-change-room');
   const btnToggleCam = document.getElementById('btn-toggle-cam');
   const btnToggleMic = document.getElementById('btn-toggle-mic');
@@ -842,6 +845,9 @@
   btnCancelMatch.addEventListener('click', leaveBattleSafely);
   btnLeaveBattle.addEventListener('click', leaveBattleSafely);
   btnChangeRoom.addEventListener('click', leaveBattleSafely);
+  btnContinueTalk.addEventListener('click', () => battleInstance?.continueTalking());
+  btnShowResult.addEventListener('click', () => battleInstance?.showResultAgain());
+  btnEndCall.addEventListener('click', () => battleInstance?.endCallManually());
 
   btnRematch.addEventListener('click', () => {
     const session = window.DaobeeStore.getSession();

@@ -68,6 +68,9 @@
         resultRemoteAvg: document.getElementById('result-remote-avg'),
         resultPayoutBox: document.getElementById('result-payout-box'),
         btnRematch: document.getElementById('btn-rematch'),
+        btnContinueTalk: document.getElementById('btn-continue-talk'),
+        btnShowResult: document.getElementById('btn-show-result'),
+        btnEndCall: document.getElementById('btn-end-call'),
 
         btnToggleCam: document.getElementById('btn-toggle-cam'),
         btnToggleMic: document.getElementById('btn-toggle-mic'),
@@ -85,6 +88,7 @@
       this.peerConnection = null;
       this.pendingIce = [];
       this.hasRemoteVideoStream = false;
+      this.inPostMatchCall = false;
 
       this.phase = 'idle'; // idle | matching | countdown | shouting | result
       this.tier = TIERS[50];
@@ -325,7 +329,50 @@
       this.sendWs({ type: 'play_bot', tier: this.tier.amount });
     }
 
+    syncPostCallControls() {
+      const resultHidden = Boolean(this.el.overlayResult?.hidden);
+      if (this.el.btnContinueTalk) {
+        this.el.btnContinueTalk.hidden = !(this.inPostMatchCall && this.phase === 'result');
+      }
+      if (this.el.btnEndCall) {
+        this.el.btnEndCall.hidden = !this.inPostMatchCall;
+      }
+      if (this.el.btnShowResult) {
+        this.el.btnShowResult.hidden = !(this.inPostMatchCall && this.phase === 'result' && resultHidden);
+      }
+    }
+
+    continueTalking() {
+      if (!this.inPostMatchCall) return;
+      this.setOverlay('none');
+      this.el.battleStatus.textContent = 'Post-Match Call Live · End call manually anytime';
+      this.el.battleTimer.textContent = 'LIVE';
+      this.syncPostCallControls();
+    }
+
+    showResultAgain() {
+      if (this.phase !== 'result') return;
+      this.setOverlay('result');
+      this.syncPostCallControls();
+    }
+
+    endCallManually() {
+      if (this.inPostMatchCall) {
+        this.sendWs({ type: 'end_call' });
+      }
+      this.inPostMatchCall = false;
+      this.closePeerConnection();
+      this.el.battleStatus.textContent = 'Call Ended';
+      this.syncPostCallControls();
+      if (this.phase === 'result') {
+        this.setOverlay('result');
+      }
+    }
+
     cancelOrLeave() {
+      if (this.inPostMatchCall) {
+        this.sendWs({ type: 'end_call' });
+      }
       if (this.phase === 'matching') {
         this.sendWs({ type: 'cancel_queue' });
       } else if (this.phase === 'countdown' || this.phase === 'shouting') {
@@ -649,6 +696,7 @@
     closePeerConnection() {
       this.pendingIce = [];
       this.hasRemoteVideoStream = false;
+      this.inPostMatchCall = false;
       if (this.peerConnection) {
         try {
           this.peerConnection.close();
@@ -767,7 +815,12 @@
         case 'match_result':
           this.phase = 'result';
           this.setDemoShout(false);
-          this.closePeerConnection();
+          if (msg.callActive) {
+            this.inPostMatchCall = true;
+          } else {
+            this.inPostMatchCall = false;
+            this.closePeerConnection();
+          }
           if (msg.profile) this.callbacks.onProfileUpdate?.(msg.profile);
 
           if (msg.cheated) {
@@ -782,9 +835,22 @@
             this.playCue(440, 0.2, 'sine', 0.07);
           }
 
-          this.el.battleStatus.textContent = msg.cheated ? 'Disqualified · Cheat Detected' : 'Verdict Settled by Server';
+          this.el.battleStatus.textContent = msg.cheated
+            ? 'Disqualified · Cheat Detected'
+            : (msg.callActive ? 'Result Ready · Live Call Still Open' : 'Verdict Settled by Server');
           this.renderResultOverlay(msg);
           this.setOverlay('result');
+          this.syncPostCallControls();
+          break;
+
+        case 'call_ended':
+          this.inPostMatchCall = false;
+          this.closePeerConnection();
+          this.el.battleStatus.textContent = msg.message || 'Opponent ended the call';
+          this.syncPostCallControls();
+          if (this.phase === 'result') {
+            this.setOverlay('result');
+          }
           break;
 
         default:
@@ -1074,10 +1140,15 @@
     }
 
     cleanupMatchResources() {
+      if (this.inPostMatchCall) {
+        this.sendWs({ type: 'end_call' });
+      }
+      this.inPostMatchCall = false;
       this.phase = 'idle';
       this.setDemoShout(false);
       this.setMediaPermissionNote('');
       this.closePeerConnection();
+      this.syncPostCallControls();
 
       if (this.rafId !== null) {
         window.cancelAnimationFrame(this.rafId);

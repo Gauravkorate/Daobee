@@ -340,6 +340,13 @@ async function run() {
     assert.strictEqual(r1.profile.balance, 130, 'P1 won 2x (70 + 60 = 130)');
     assert.strictEqual(r2.profile.balance, 70, 'P2 lost and got ₹0');
     assert.strictEqual(r1.profile.wins, 1);
+    assert.strictEqual(r1.callActive, true, '1v1 human call stays open after game timer ends');
+    assert.strictEqual(r2.callActive, true, '1v1 human call stays open for opponent too');
+
+    // Post-match manual end_call notifies peer
+    ws1.send({ type: 'end_call' });
+    const callEnded = await ws2.waitFor((m) => m.type === 'call_ended');
+    assert.strictEqual(callEnded.byPeer, true, 'Peer notified when player manually ends call');
 
     // 8. Server-Side Anti-Cheat Disqualification Test (sustained multi-voice cheat)
     const prevMatches = ws1.messages.filter((m) => m.type === 'match_found').length;
