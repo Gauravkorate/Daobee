@@ -113,6 +113,7 @@ function createMatchmaker({ db, options = {} }) {
   const socketToMatch = new Map();
   const userToSocket = new Map();
   const activeMatches = new Map();
+  const pairingLocks = new Set();
 
   function getRoomCounts() {
     return {
@@ -222,7 +223,7 @@ function createMatchmaker({ db, options = {} }) {
       if (match.p2?.ws) match.p2.ws.send(tickPayload);
 
       if (remainingMs <= 0) {
-        settleMatch(match, { reason: 'time_up' });
+        settleMatch(match, { reason: 'time_up' }).catch(() => {});
       }
     }, 100);
   }
@@ -243,7 +244,7 @@ function createMatchmaker({ db, options = {} }) {
     p2.samples += 1;
   }
 
-  function settleMatch(match, { reason = 'time_up', disqualifiedSlot = null, forfeitSlot = null, cheatReason = '' } = {}) {
+  async function settleMatch(match, { reason = 'time_up', disqualifiedSlot = null, forfeitSlot = null, cheatReason = '' } = {}) {
     if (match.phase === 'settled') return;
     match.phase = 'settled';
     clearMatchTimers(match);
@@ -286,7 +287,7 @@ function createMatchmaker({ db, options = {} }) {
       winnerId = match.isBot ? null : match.p2.userId;
     }
 
-    const dbRes = db.settleMatchAtomic({
+    const dbRes = await db.settleMatchAtomic({
       matchId: match.id,
       tierAmount: match.tier.amount,
       player1Id: match.p1.userId,
@@ -303,9 +304,9 @@ function createMatchmaker({ db, options = {} }) {
       winnerId,
     });
 
-    db.writeAudit(match.p1.userId, p1Cheated ? 'match_dq' : `match_${p1Outcome}`);
+    await db.writeAudit(match.p1.userId, p1Cheated ? 'match_dq' : `match_${p1Outcome}`);
     if (!match.isBot && match.p2.userId) {
-      db.writeAudit(match.p2.userId, p2Cheated ? 'match_dq' : `match_${p2Outcome}`);
+      await db.writeAudit(match.p2.userId, p2Cheated ? 'match_dq' : `match_${p2Outcome}`);
     }
 
     match.p1.ws.send({
@@ -352,25 +353,25 @@ function createMatchmaker({ db, options = {} }) {
     broadcastRoomCounts();
   }
 
-  function createBotMatchForPlayer(ws, tierAmount) {
+  async function createBotMatchForPlayer(ws, tierAmount) {
     const tier = TIERS[tierAmount];
     if (!tier) return;
 
     const deduct = tier.amount === 0
-      ? db.atomicConsumeFreeGame(ws.user.id)
-      : db.atomicDeductEntry(ws.user.id, tier.amount);
+      ? await db.atomicConsumeFreeGame(ws.user.id)
+      : await db.atomicDeductEntry(ws.user.id, tier.amount);
     if (!deduct.ok) {
       ws.send({
         type: 'error',
         code: tier.amount === 0 ? 'free_limit_reached' : 'insufficient_balance',
         message: deduct.error,
-        profile: db.getUserProfile(ws.user.id),
+        profile: await db.getUserProfile(ws.user.id),
       });
       return;
     }
 
     const bot = AI_OPPONENTS[Math.floor(Math.random() * AI_OPPONENTS.length)];
-    const matchId = db.createMatch({
+    const matchId = await db.createMatch({
       tierAmount: tier.amount,
       durationSec: tier.duration,
       player1Id: ws.user.id,
@@ -437,121 +438,127 @@ function createMatchmaker({ db, options = {} }) {
     startMatchLifecycle(match);
   }
 
-  function tryPairInTier(tierAmount) {
-    const queue = queues[tierAmount];
-    const tier = TIERS[tierAmount];
-    while (queue.length >= 2) {
-      const ws1 = queue.shift();
-      const ws2 = queue.shift();
+  async function tryPairInTier(tierAmount) {
+    if (pairingLocks.has(tierAmount)) return;
+    pairingLocks.add(tierAmount);
+    try {
+      const queue = queues[tierAmount];
+      const tier = TIERS[tierAmount];
+      while (queue.length >= 2) {
+        const ws1 = queue.shift();
+        const ws2 = queue.shift();
 
-      if (ws1.user.id === ws2.user.id) {
-        // Prevent self-matching in two tabs of the same account
-        queue.unshift(ws1);
-        ws2.send({ type: 'error', code: 'self_match', message: 'You are already queued in another tab for this room.' });
-        return;
-      }
-
-      const d1 = tier.amount === 0
-        ? db.atomicConsumeFreeGame(ws1.user.id)
-        : db.atomicDeductEntry(ws1.user.id, tier.amount);
-      if (!d1.ok) {
-        ws1.send({
-          type: 'error',
-          code: tier.amount === 0 ? 'free_limit_reached' : 'insufficient_balance',
-          message: d1.error,
-          profile: db.getUserProfile(ws1.user.id),
-        });
-        queue.unshift(ws2);
-        continue;
-      }
-
-      const d2 = tier.amount === 0
-        ? db.atomicConsumeFreeGame(ws2.user.id)
-        : db.atomicDeductEntry(ws2.user.id, tier.amount);
-      if (!d2.ok) {
-        if (tier.amount === 0) {
-          db.atomicRefundFreeGame(ws1.user.id);
-        } else {
-          db.atomicRefundEntry(ws1.user.id, tier.amount, `Refund ₹${tier.amount} (opponent lacked balance)`);
+        if (ws1.user.id === ws2.user.id) {
+          // Prevent self-matching in two tabs of the same account
+          queue.unshift(ws1);
+          ws2.send({ type: 'error', code: 'self_match', message: 'You are already queued in another tab for this room.' });
+          return;
         }
-        ws2.send({
-          type: 'error',
-          code: tier.amount === 0 ? 'free_limit_reached' : 'insufficient_balance',
-          message: d2.error,
-          profile: db.getUserProfile(ws2.user.id),
+
+        const d1 = tier.amount === 0
+          ? await db.atomicConsumeFreeGame(ws1.user.id)
+          : await db.atomicDeductEntry(ws1.user.id, tier.amount);
+        if (!d1.ok) {
+          ws1.send({
+            type: 'error',
+            code: tier.amount === 0 ? 'free_limit_reached' : 'insufficient_balance',
+            message: d1.error,
+            profile: await db.getUserProfile(ws1.user.id),
+          });
+          queue.unshift(ws2);
+          continue;
+        }
+
+        const d2 = tier.amount === 0
+          ? await db.atomicConsumeFreeGame(ws2.user.id)
+          : await db.atomicDeductEntry(ws2.user.id, tier.amount);
+        if (!d2.ok) {
+          if (tier.amount === 0) {
+            await db.atomicRefundFreeGame(ws1.user.id);
+          } else {
+            await db.atomicRefundEntry(ws1.user.id, tier.amount, `Refund ₹${tier.amount} (opponent lacked balance)`);
+          }
+          ws2.send({
+            type: 'error',
+            code: tier.amount === 0 ? 'free_limit_reached' : 'insufficient_balance',
+            message: d2.error,
+            profile: await db.getUserProfile(ws2.user.id),
+          });
+          queue.unshift(ws1);
+          continue;
+        }
+
+        const matchId = await db.createMatch({
+          tierAmount: tier.amount,
+          durationSec: tier.duration,
+          player1Id: ws1.user.id,
+          player2Id: ws2.user.id,
+          isBot: false,
         });
-        queue.unshift(ws1);
-        continue;
+
+        const match = {
+          id: matchId,
+          tier,
+          isBot: false,
+          phase: 'countdown',
+          timers: new Set(),
+          tickInterval: null,
+          p1: {
+            userId: ws1.user.id,
+            ws: ws1,
+            publicInfo: safePublicPlayer(d1.profile),
+            currentDb: 30,
+            peakDb: 0,
+            sumDb: 0,
+            samples: 0,
+            antiCheat: createServerAntiCheatState(),
+            lastTelemetryAt: 0,
+          },
+          p2: {
+            userId: ws2.user.id,
+            ws: ws2,
+            publicInfo: safePublicPlayer(d2.profile),
+            currentDb: 30,
+            peakDb: 0,
+            sumDb: 0,
+            samples: 0,
+            antiCheat: createServerAntiCheatState(),
+            lastTelemetryAt: 0,
+          },
+        };
+
+        activeMatches.set(matchId, match);
+        socketToMatch.set(ws1, { match, slot: 'p1' });
+        socketToMatch.set(ws2, { match, slot: 'p2' });
+
+        ws1.send({
+          type: 'match_found',
+          matchId,
+          tier,
+          isBot: false,
+          initiator: true,
+          opponent: match.p2.publicInfo,
+          profile: d1.profile,
+        });
+        ws2.send({
+          type: 'match_found',
+          matchId,
+          tier,
+          isBot: false,
+          initiator: false,
+          opponent: match.p1.publicInfo,
+          profile: d2.profile,
+        });
+
+        broadcastRoomCounts();
+        startMatchLifecycle(match);
       }
-
-      const matchId = db.createMatch({
-        tierAmount: tier.amount,
-        durationSec: tier.duration,
-        player1Id: ws1.user.id,
-        player2Id: ws2.user.id,
-        isBot: false,
-      });
-
-      const match = {
-        id: matchId,
-        tier,
-        isBot: false,
-        phase: 'countdown',
-        timers: new Set(),
-        tickInterval: null,
-        p1: {
-          userId: ws1.user.id,
-          ws: ws1,
-          publicInfo: safePublicPlayer(d1.profile),
-          currentDb: 30,
-          peakDb: 0,
-          sumDb: 0,
-          samples: 0,
-          antiCheat: createServerAntiCheatState(),
-          lastTelemetryAt: 0,
-        },
-        p2: {
-          userId: ws2.user.id,
-          ws: ws2,
-          publicInfo: safePublicPlayer(d2.profile),
-          currentDb: 30,
-          peakDb: 0,
-          sumDb: 0,
-          samples: 0,
-          antiCheat: createServerAntiCheatState(),
-          lastTelemetryAt: 0,
-        },
-      };
-
-      activeMatches.set(matchId, match);
-      socketToMatch.set(ws1, { match, slot: 'p1' });
-      socketToMatch.set(ws2, { match, slot: 'p2' });
-
-      ws1.send({
-        type: 'match_found',
-        matchId,
-        tier,
-        isBot: false,
-        initiator: true,
-        opponent: match.p2.publicInfo,
-        profile: d1.profile,
-      });
-      ws2.send({
-        type: 'match_found',
-        matchId,
-        tier,
-        isBot: false,
-        initiator: false,
-        opponent: match.p1.publicInfo,
-        profile: d2.profile,
-      });
-
-      broadcastRoomCounts();
-      startMatchLifecycle(match);
+    } finally {
+      pairingLocks.delete(tierAmount);
     }
   }
 
-  function handleCancelOrLeave(ws, isDisconnect = false) {
+  async function handleCancelOrLeave(ws, isDisconnect = false) {
     removeFromAllQueues(ws);
     const active = socketToMatch.get(ws);
     if (!active) return;
@@ -561,10 +568,10 @@ function createMatchmaker({ db, options = {} }) {
       clearMatchTimers(match);
       match.phase = 'settled';
       const refund = (uid, msg) => (match.tier.amount === 0 ? db.atomicRefundFreeGame(uid) : db.atomicRefundEntry(uid, match.tier.amount, msg));
-      const p1Prof = refund(match.p1.userId, `Cancelled ₹${match.tier.amount} Room Refund`);
+      const p1Prof = await refund(match.p1.userId, `Cancelled ₹${match.tier.amount} Room Refund`);
       match.p1.ws.send({ type: 'match_cancelled', message: 'Match cancelled before start. Your entry was refunded.', profile: p1Prof });
       if (!match.isBot && match.p2.ws) {
-        const p2Prof = refund(match.p2.userId, `Opponent cancelled — ₹${match.tier.amount} refunded`);
+        const p2Prof = await refund(match.p2.userId, `Opponent cancelled — ₹${match.tier.amount} refunded`);
         match.p2.ws.send({ type: 'match_cancelled', message: 'Opponent left before start. Your entry was refunded.', profile: p2Prof });
       }
       socketToMatch.delete(match.p1.ws);
@@ -572,7 +579,7 @@ function createMatchmaker({ db, options = {} }) {
       activeMatches.delete(match.id);
       broadcastRoomCounts();
     } else if (match.phase === 'shouting') {
-      settleMatch(match, {
+      await settleMatch(match, {
         reason: isDisconnect ? 'opponent_disconnected' : 'opponent_forfeit',
         forfeitSlot: slot,
       });
@@ -591,7 +598,7 @@ function createMatchmaker({ db, options = {} }) {
 
     ws.send({ type: 'room_counts', counts: getRoomCounts() });
 
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       let msg;
       try {
         msg = JSON.parse(raw);
@@ -600,127 +607,131 @@ function createMatchmaker({ db, options = {} }) {
       }
       if (!msg || typeof msg.type !== 'string') return;
 
-      switch (msg.type) {
-        case 'join_queue': {
-          const tierAmount = Number(msg.tier);
-          if (!TIERS[tierAmount]) {
-            ws.send({ type: 'error', code: 'invalid_tier', message: 'Choose Free, ₹30, ₹50, or ₹100.' });
-            return;
-          }
-          if (socketToMatch.has(ws)) return;
-          const profile = db.getUserProfile(ws.user.id);
-          if (tierAmount === 0) {
-            if (!profile || profile.freeGamesRemaining <= 0) {
+      try {
+        switch (msg.type) {
+          case 'join_queue': {
+            const tierAmount = Number(msg.tier);
+            if (!TIERS[tierAmount]) {
+              ws.send({ type: 'error', code: 'invalid_tier', message: 'Choose Free, ₹30, ₹50, or ₹100.' });
+              return;
+            }
+            if (socketToMatch.has(ws)) return;
+            const profile = await db.getUserProfile(ws.user.id);
+            if (tierAmount === 0) {
+              if (!profile || profile.freeGamesRemaining <= 0) {
+                ws.send({
+                  type: 'error',
+                  code: 'free_limit_reached',
+                  message: 'Daily limit reached (6/6 free games used today). Come back tomorrow or deposit ₹100+ to play cash rooms!',
+                  profile,
+                });
+                return;
+              }
+            } else if (!profile || profile.balance < tierAmount) {
               ws.send({
                 type: 'error',
-                code: 'free_limit_reached',
-                message: 'Daily limit reached (6/6 free games used today). Come back tomorrow or deposit ₹100+ to play cash rooms!',
+                code: 'insufficient_balance',
+                message: `Insufficient balance (₹${profile?.balance ?? 0}). Deposit at least ₹100 in your Wallet to play.`,
                 profile,
               });
               return;
             }
-          } else if (!profile || profile.balance < tierAmount) {
-            ws.send({
-              type: 'error',
-              code: 'insufficient_balance',
-              message: `Insufficient balance (₹${profile?.balance ?? 0}). Deposit at least ₹100 in your Wallet to play.`,
-              profile,
-            });
-            return;
-          }
-          removeFromAllQueues(ws);
-          queues[tierAmount].push(ws);
-          ws.send({ type: 'queue_joined', tier: TIERS[tierAmount], queueSize: queues[tierAmount].length });
-          broadcastRoomCounts();
-          tryPairInTier(tierAmount);
-          break;
-        }
-
-        case 'cancel_queue': {
-          handleCancelOrLeave(ws, false);
-          ws.send({ type: 'queue_cancelled' });
-          break;
-        }
-
-        case 'play_bot': {
-          if (socketToMatch.has(ws)) return;
-          const tierAmount = Number(msg.tier);
-          if (!TIERS[tierAmount]) return;
-          removeFromAllQueues(ws);
-          createBotMatchForPlayer(ws, tierAmount);
-          break;
-        }
-
-        case 'webrtc_offer':
-        case 'webrtc_answer':
-        case 'webrtc_ice': {
-          const active = socketToMatch.get(ws);
-          if (!active || active.match.isBot) return;
-          const peer = active.slot === 'p1' ? active.match.p2 : active.match.p1;
-          if (!peer?.ws) return;
-          // Relay strictly between the two paired players in this match (BOLA-safe)
-          peer.ws.send({
-            type: msg.type,
-            matchId: active.match.id,
-            payload: msg.payload,
-          });
-          break;
-        }
-
-        case 'audio_telemetry': {
-          const active = socketToMatch.get(ws);
-          if (!active || active.match.phase !== 'shouting') return;
-          const me = active.slot === 'p1' ? active.match.p1 : active.match.p2;
-          const peer = active.slot === 'p1' ? active.match.p2 : active.match.p1;
-
-          const now = Date.now();
-          const dtSec = me.lastTelemetryAt > 0 ? clamp((now - me.lastTelemetryAt) / 1000, 0.02, 0.25) : 0.1;
-          me.lastTelemetryAt = now;
-
-          const currentDb = clamp(Number(msg.currentDb) || 30, 20, 118);
-          me.currentDb = currentDb;
-
-          const verdict = evaluateTelemetryOnServer(me.antiCheat, msg, dtSec);
-          if (verdict.disqualified) {
-            settleMatch(active.match, {
-              reason: 'disqualified',
-              disqualifiedSlot: active.slot,
-              cheatReason: verdict.reasonText,
-            });
-            return;
+            removeFromAllQueues(ws);
+            queues[tierAmount].push(ws);
+            ws.send({ type: 'queue_joined', tier: TIERS[tierAmount], queueSize: queues[tierAmount].length });
+            broadcastRoomCounts();
+            await tryPairInTier(tierAmount);
+            break;
           }
 
-          if (verdict.validForPeak) {
-            if (currentDb > me.peakDb) me.peakDb = currentDb;
-            me.sumDb += currentDb;
-            me.samples += 1;
+          case 'cancel_queue': {
+            await handleCancelOrLeave(ws, false);
+            ws.send({ type: 'queue_cancelled' });
+            break;
           }
 
-          ws.send({
-            type: 'server_integrity',
-            integrityScore: verdict.integrityScore,
-            warning: verdict.warning,
-            reasonText: verdict.reasonText,
-            peakDb: Number(me.peakDb.toFixed(1)),
-          });
+          case 'play_bot': {
+            if (socketToMatch.has(ws)) return;
+            const tierAmount = Number(msg.tier);
+            if (!TIERS[tierAmount]) return;
+            removeFromAllQueues(ws);
+            await createBotMatchForPlayer(ws, tierAmount);
+            break;
+          }
 
-          if (!active.match.isBot && peer?.ws) {
+          case 'webrtc_offer':
+          case 'webrtc_answer':
+          case 'webrtc_ice': {
+            const active = socketToMatch.get(ws);
+            if (!active || active.match.isBot) return;
+            const peer = active.slot === 'p1' ? active.match.p2 : active.match.p1;
+            if (!peer?.ws) return;
+            // Relay strictly between the two paired players in this match (BOLA-safe)
             peer.ws.send({
-              type: 'opponent_meter',
-              currentDb: Number(me.currentDb.toFixed(1)),
+              type: msg.type,
+              matchId: active.match.id,
+              payload: msg.payload,
+            });
+            break;
+          }
+
+          case 'audio_telemetry': {
+            const active = socketToMatch.get(ws);
+            if (!active || active.match.phase !== 'shouting') return;
+            const me = active.slot === 'p1' ? active.match.p1 : active.match.p2;
+            const peer = active.slot === 'p1' ? active.match.p2 : active.match.p1;
+
+            const now = Date.now();
+            const dtSec = me.lastTelemetryAt > 0 ? clamp((now - me.lastTelemetryAt) / 1000, 0.02, 0.25) : 0.1;
+            me.lastTelemetryAt = now;
+
+            const currentDb = clamp(Number(msg.currentDb) || 30, 20, 118);
+            me.currentDb = currentDb;
+
+            const verdict = evaluateTelemetryOnServer(me.antiCheat, msg, dtSec);
+            if (verdict.disqualified) {
+              await settleMatch(active.match, {
+                reason: 'disqualified',
+                disqualifiedSlot: active.slot,
+                cheatReason: verdict.reasonText,
+              });
+              return;
+            }
+
+            if (verdict.validForPeak) {
+              if (currentDb > me.peakDb) me.peakDb = currentDb;
+              me.sumDb += currentDb;
+              me.samples += 1;
+            }
+
+            ws.send({
+              type: 'server_integrity',
+              integrityScore: verdict.integrityScore,
+              warning: verdict.warning,
+              reasonText: verdict.reasonText,
               peakDb: Number(me.peakDb.toFixed(1)),
             });
+
+            if (!active.match.isBot && peer?.ws) {
+              peer.ws.send({
+                type: 'opponent_meter',
+                currentDb: Number(me.currentDb.toFixed(1)),
+                peakDb: Number(me.peakDb.toFixed(1)),
+              });
+            }
+            break;
           }
-          break;
-        }
 
-        case 'leave_match': {
-          handleCancelOrLeave(ws, false);
-          break;
-        }
+          case 'leave_match': {
+            await handleCancelOrLeave(ws, false);
+            break;
+          }
 
-        default:
-          break;
+          default:
+            break;
+        }
+      } catch {
+        // Keep socket alive and avoid unhandled promise rejections
       }
     });
 
@@ -729,7 +740,7 @@ function createMatchmaker({ db, options = {} }) {
       if (userToSocket.get(ws.user.id) === ws) {
         userToSocket.delete(ws.user.id);
       }
-      handleCancelOrLeave(ws, true);
+      handleCancelOrLeave(ws, true).catch(() => {});
     });
   }
 

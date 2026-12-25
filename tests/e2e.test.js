@@ -1,7 +1,8 @@
 'use strict';
 
-// Force sandbox payment mode during offline automated tests so we never call live RuPayX
+// Force sandbox payment mode & isolated SQLite during offline automated tests
 process.env.RUPAYX_API_TOKEN = '';
+process.env.DATABASE_URL = '';
 
 const assert = require('assert');
 const crypto = require('crypto');
@@ -188,6 +189,13 @@ async function run() {
     const evil = await p1.req('GET', '/api/health', undefined, { Origin: 'https://evil.example' });
     assert.strictEqual(evil.status, 403, 'Unknown origin must be rejected');
 
+    // Health endpoint reports active DB adapter & pg adapter exports cleanly
+    const health = await p1.req('GET', '/api/health');
+    assert.strictEqual(health.status, 200);
+    assert.strictEqual(health.json.db, 'sqlite', 'Offline tests use SQLite');
+    const { createPgDatabase } = require('../backend/db_pg');
+    assert.strictEqual(typeof createPgDatabase, 'function', 'PostgreSQL adapter exports createPgDatabase');
+
     // ID wiring check on index.html
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const htmlIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
@@ -357,7 +365,7 @@ async function run() {
 
     const freeUserId = freeRes.json.user.id;
     for (let i = 0; i < 5; i += 1) {
-      const c = app.db.atomicConsumeFreeGame(freeUserId);
+      const c = await app.db.atomicConsumeFreeGame(freeUserId);
       assert.strictEqual(c.ok, true);
     }
     const afterFive = await pFree.req('GET', '/api/auth/me');

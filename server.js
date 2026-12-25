@@ -239,13 +239,13 @@ function createAppServer(options = {}) {
     return req.socket?.remoteAddress || 'unknown';
   }
 
-  function getAuthUser(req) {
+  async function getAuthUser(req) {
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[AUTH_COOKIE];
     if (!token) return null;
     const payload = verifyJwt(token, secret, 'session');
     if (!payload || !payload.sub) return null;
-    return db.getUserById(payload.sub);
+    return await db.getUserById(payload.sub);
   }
 
   function issueSessionCookies(req, userId) {
@@ -332,9 +332,12 @@ function createAppServer(options = {}) {
 
     // GET /api/health
     if (method === 'GET' && pathname === '/api/health') {
-      sendJson(req, res, 200, { ok: true, mode: 'full-stack-sandbox' });
+      await db.ready;
+      sendJson(req, res, 200, { ok: true, db: db.mode, paymentMode: isRuPayXConfigured() ? 'rupayx' : 'sandbox' });
       return;
     }
+
+    await db.ready;
 
     // GET /api/config
     if (method === 'GET' && pathname === '/api/config') {
@@ -365,12 +368,12 @@ function createAppServer(options = {}) {
       const parsedUrl = new URL(req.url || '/', `http://localhost:${port}`);
       const orderId = String(parsedUrl.searchParams.get('order_id') || '').trim();
       if (orderId && isRuPayXConfigured()) {
-        const order = db.getPaymentOrder(orderId);
+        const order = await db.getPaymentOrder(orderId);
         if (order && order.status === 'pending') {
           const statusRes = await checkRuPayXOrderStatus({ orderId });
           if (statusRes.ok && statusRes.paid) {
-            db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
-            db.writeAudit(order.user_id, `rupayx_paid_${order.amount}`, ipKey);
+            await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+            await db.writeAudit(order.user_id, `rupayx_paid_${order.amount}`, ipKey);
           }
         }
       }
@@ -394,7 +397,7 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: 'Missing order_id.' });
         return;
       }
-      const order = db.getPaymentOrder(orderId);
+      const order = await db.getPaymentOrder(orderId);
       if (!order) {
         sendJson(req, res, 404, { error: 'Unknown order_id.' });
         return;
@@ -403,8 +406,8 @@ function createAppServer(options = {}) {
         // Always verify server-to-server with RuPayX before crediting real money
         const check = await checkRuPayXOrderStatus({ orderId });
         if (check.ok && check.paid) {
-          db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
-          db.writeAudit(order.user_id, `rupayx_webhook_paid_${order.amount}`, ipKey);
+          await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+          await db.writeAudit(order.user_id, `rupayx_webhook_paid_${order.amount}`, ipKey);
         }
       }
       sendJson(req, res, 200, { ok: true });
@@ -418,29 +421,23 @@ function createAppServer(options = {}) {
         sendText(req, res, 404, 'Not Found');
         return;
       }
-      const full = path.join(db.avatarsDir, filename);
-      if (!full.startsWith(db.avatarsDir + path.sep)) {
+      const data = await db.getAvatarFile(filename);
+      if (!data) {
         sendText(req, res, 404, 'Not Found');
         return;
       }
-      fs.readFile(full, (err, data) => {
-        if (err) {
-          sendText(req, res, 404, 'Not Found');
-          return;
-        }
-        res.writeHead(200, securityHeaders(req, {
-          'Content-Type': 'image/jpeg',
-          'Content-Length': data.length,
-          'Cache-Control': 'private, max-age=3600',
-        }));
-        res.end(data);
-      });
+      res.writeHead(200, securityHeaders(req, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': data.length,
+        'Cache-Control': 'private, max-age=3600',
+      }));
+      res.end(data);
       return;
     }
 
     // GET /api/auth/me
     if (method === 'GET' && pathname === '/api/auth/me') {
-      const user = getAuthUser(req);
+      const user = await getAuthUser(req);
       const csrfCookie = ensureCsrfCookieHeader(req);
       if (!user) {
         sendJson(req, res, 200, { authenticated: false, user: null }, csrfCookie ? { 'Set-Cookie': csrfCookie } : {});
@@ -450,7 +447,7 @@ function createAppServer(options = {}) {
         req,
         res,
         200,
-        { authenticated: true, user: db.getUserProfile(user.id) },
+        { authenticated: true, user: await db.getUserProfile(user.id) },
         csrfCookie ? { 'Set-Cookie': csrfCookie } : {},
       );
       return;
@@ -502,20 +499,20 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: 'Password must be 8–128 chars with upper & lower case, a number, and a symbol.' });
         return;
       }
-      if (db.getUserByEmail(email)) {
+      if (await db.getUserByEmail(email)) {
         sendJson(req, res, 409, { error: 'An account with this email already exists. Try logging in instead.' });
         return;
       }
 
       const { salt, hash } = hashPassword(password);
-      const user = db.createUser({ name, email, passwordHash: hash, passwordSalt: salt, ageVerified: true });
-      db.writeAudit(user.id, 'signup', ipKey);
+      const user = await db.createUser({ name, email, passwordHash: hash, passwordSalt: salt, ageVerified: true });
+      await db.writeAudit(user.id, 'signup', ipKey);
 
       sendJson(
         req,
         res,
         201,
-        { user: db.getUserProfile(user.id) },
+        { user: await db.getUserProfile(user.id) },
         { 'Set-Cookie': issueSessionCookies(req, user.id) },
       );
       return;
@@ -538,7 +535,7 @@ function createAppServer(options = {}) {
         return;
       }
 
-      const user = db.getUserByEmail(email);
+      const user = await db.getUserByEmail(email);
       let ok = false;
       if (user && !user.is_guest) {
         ok = verifyPassword(password, user.password_salt, user.password_hash);
@@ -549,7 +546,7 @@ function createAppServer(options = {}) {
 
       if (!ok) {
         limiter.recordLoginFailure(lockKey);
-        db.writeAudit(user?.id || null, 'login_failed', ipKey);
+        await db.writeAudit(user?.id || null, 'login_failed', ipKey);
         sendJson(req, res, 401, { error: 'Invalid email or password.' });
         return;
       }
@@ -562,12 +559,12 @@ function createAppServer(options = {}) {
         return;
       }
 
-      db.writeAudit(user.id, 'login_ok', ipKey);
+      await db.writeAudit(user.id, 'login_ok', ipKey);
       sendJson(
         req,
         res,
         200,
-        { mfaRequired: false, user: db.getUserProfile(user.id) },
+        { mfaRequired: false, user: await db.getUserProfile(user.id) },
         { 'Set-Cookie': issueSessionCookies(req, user.id) },
       );
       return;
@@ -586,18 +583,18 @@ function createAppServer(options = {}) {
         sendJson(req, res, 401, { error: 'MFA session expired. Please log in again.' });
         return;
       }
-      const user = db.getUserById(ticket.sub);
+      const user = await db.getUserById(ticket.sub);
       if (!user || !user.mfa_enabled || !verifyTotp(user.mfa_secret, body.code)) {
         sendJson(req, res, 401, { error: 'Invalid 6-digit authenticator code.' });
         return;
       }
 
-      db.writeAudit(user.id, 'login_mfa_ok', ipKey);
+      await db.writeAudit(user.id, 'login_mfa_ok', ipKey);
       sendJson(
         req,
         res,
         200,
-        { user: db.getUserProfile(user.id) },
+        { user: await db.getUserProfile(user.id) },
         { 'Set-Cookie': issueSessionCookies(req, user.id) },
       );
       return;
@@ -610,13 +607,13 @@ function createAppServer(options = {}) {
         sendJson(req, res, 429, { error: 'Too many guest sessions created. Try again later.' });
         return;
       }
-      const guest = db.createGuestUser();
-      db.writeAudit(guest.id, 'guest_login', ipKey);
+      const guest = await db.createGuestUser();
+      await db.writeAudit(guest.id, 'guest_login', ipKey);
       sendJson(
         req,
         res,
         201,
-        { user: db.getUserProfile(guest.id) },
+        { user: await db.getUserProfile(guest.id) },
         { 'Set-Cookie': issueSessionCookies(req, guest.id) },
       );
       return;
@@ -629,7 +626,7 @@ function createAppServer(options = {}) {
     }
 
     // --- Authenticated routes below (strict BOLA/IDOR owner scoping via JWT user.id) ---
-    const user = getAuthUser(req);
+    const user = await getAuthUser(req);
     if (!user) {
       sendJson(req, res, 401, { error: 'Authentication required. Please log in.' });
       return;
@@ -642,7 +639,7 @@ function createAppServer(options = {}) {
         return;
       }
       const pendingSecret = generateBase32Secret();
-      db.setMfaPending(user.id, pendingSecret);
+      await db.setMfaPending(user.id, pendingSecret);
       sendJson(req, res, 200, {
         secret: pendingSecret,
         otpauthUri: buildOtpAuthUri(user.email || user.name, pendingSecret),
@@ -660,25 +657,25 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: 'Invalid 6-digit code. Check your authenticator app.' });
         return;
       }
-      db.enableMfa(user.id, user.mfa_pending_secret);
-      db.writeAudit(user.id, 'mfa_enabled', ipKey);
-      sendJson(req, res, 200, { user: db.getUserProfile(user.id) });
+      await db.enableMfa(user.id, user.mfa_pending_secret);
+      await db.writeAudit(user.id, 'mfa_enabled', ipKey);
+      sendJson(req, res, 200, { user: await db.getUserProfile(user.id) });
       return;
     }
 
     // POST /api/mfa/disable
     if (method === 'POST' && pathname === '/api/mfa/disable') {
       if (!user.mfa_enabled) {
-        sendJson(req, res, 200, { user: db.getUserProfile(user.id) });
+        sendJson(req, res, 200, { user: await db.getUserProfile(user.id) });
         return;
       }
       if (!verifyTotp(user.mfa_secret, body.code)) {
         sendJson(req, res, 400, { error: 'Invalid 6-digit authenticator code.' });
         return;
       }
-      db.disableMfa(user.id);
-      db.writeAudit(user.id, 'mfa_disabled', ipKey);
-      sendJson(req, res, 200, { user: db.getUserProfile(user.id) });
+      await db.disableMfa(user.id);
+      await db.writeAudit(user.id, 'mfa_disabled', ipKey);
+      sendJson(req, res, 200, { user: await db.getUserProfile(user.id) });
       return;
     }
 
@@ -688,9 +685,9 @@ function createAppServer(options = {}) {
 
       if (body.removePhoto) {
         if (user.avatar_file) {
-          fs.unlink(path.join(db.avatarsDir, user.avatar_file), () => {});
+          await db.deleteAvatarFile(user.avatar_file);
         }
-        const profile = db.updateAvatar(user.id, { avatarFile: '', avatarEmoji });
+        const profile = await db.updateAvatar(user.id, { avatarFile: '', avatarEmoji });
         sendJson(req, res, 200, { user: profile });
         return;
       }
@@ -702,13 +699,13 @@ function createAppServer(options = {}) {
           return;
         }
         const filename = `${user.id}.jpg`;
-        fs.writeFileSync(path.join(db.avatarsDir, filename), jpegBuf);
-        const profile = db.updateAvatar(user.id, { avatarFile: filename, avatarEmoji });
+        await db.saveAvatarFile(filename, jpegBuf);
+        const profile = await db.updateAvatar(user.id, { avatarFile: filename, avatarEmoji });
         sendJson(req, res, 200, { user: profile });
         return;
       }
 
-      const profile = db.updateAvatar(user.id, { avatarFile: user.avatar_file, avatarEmoji });
+      const profile = await db.updateAvatar(user.id, { avatarFile: user.avatar_file, avatarEmoji });
       sendJson(req, res, 200, { user: profile });
       return;
     }
@@ -740,19 +737,19 @@ function createAppServer(options = {}) {
           sendJson(req, res, 400, { error: gwRes.error });
           return;
         }
-        db.createPaymentOrder({
+        await db.createPaymentOrder({
           orderId,
           userId: user.id,
           amount: gwRes.amount,
           provider: 'rupayx',
           paymentUrl: gwRes.paymentUrl,
         });
-        db.writeAudit(user.id, `rupayx_order_${gwRes.amount}`, ipKey);
+        await db.writeAudit(user.id, `rupayx_order_${gwRes.amount}`, ipKey);
         sendJson(req, res, 200, {
           mode: 'rupayx',
           orderId,
           paymentUrl: gwRes.paymentUrl,
-          user: db.getUserProfile(user.id),
+          user: await db.getUserProfile(user.id),
         });
         return;
       }
@@ -762,7 +759,7 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: order.error });
         return;
       }
-      const resDb = db.atomicDeposit({
+      const resDb = await db.atomicDeposit({
         userId: user.id,
         amount: order.amount,
         label: `Deposit via ${order.method} (Sandbox)`,
@@ -772,7 +769,7 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: resDb.error });
         return;
       }
-      db.writeAudit(user.id, `deposit_${order.amount}`, ipKey);
+      await db.writeAudit(user.id, `deposit_${order.amount}`, ipKey);
       sendJson(req, res, 200, { user: resDb.profile, mode: 'sandbox', refId: order.refId });
       return;
     }
@@ -780,13 +777,13 @@ function createAppServer(options = {}) {
     // POST /api/wallet/verify-order (Checks RuPayX order status and credits idempotently)
     if (method === 'POST' && pathname === '/api/wallet/verify-order') {
       const orderId = String(body.orderId || '').trim();
-      const order = db.getPaymentOrder(orderId);
+      const order = await db.getPaymentOrder(orderId);
       if (!order || order.user_id !== user.id) {
         sendJson(req, res, 404, { error: 'Order not found.' });
         return;
       }
       if (order.status === 'paid') {
-        sendJson(req, res, 200, { paid: true, user: db.getUserProfile(user.id) });
+        sendJson(req, res, 200, { paid: true, user: await db.getUserProfile(user.id) });
         return;
       }
       const check = await checkRuPayXOrderStatus({ orderId });
@@ -795,11 +792,11 @@ function createAppServer(options = {}) {
         return;
       }
       if (!check.paid) {
-        sendJson(req, res, 200, { paid: false, status: check.rawStatus || 'PENDING', user: db.getUserProfile(user.id) });
+        sendJson(req, res, 200, { paid: false, status: check.rawStatus || 'PENDING', user: await db.getUserProfile(user.id) });
         return;
       }
-      const credited = db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });
-      db.writeAudit(user.id, `rupayx_paid_${order.amount}`, ipKey);
+      const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });
+      await db.writeAudit(user.id, `rupayx_paid_${order.amount}`, ipKey);
       sendJson(req, res, 200, { paid: true, user: credited.profile });
       return;
     }
@@ -816,7 +813,7 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: wd.error });
         return;
       }
-      const resDb = db.atomicRequestWithdrawal({
+      const resDb = await db.atomicRequestWithdrawal({
         userId: user.id,
         grossAmount: wd.grossAmount,
         feeAmount: wd.feeAmount,
@@ -828,7 +825,7 @@ function createAppServer(options = {}) {
         sendJson(req, res, 400, { error: resDb.error });
         return;
       }
-      db.writeAudit(user.id, `withdraw_req_${wd.grossAmount}`, ipKey);
+      await db.writeAudit(user.id, `withdraw_req_${wd.grossAmount}`, ipKey);
       sendJson(req, res, 200, {
         user: resDb.profile,
         mode: wd.mode,
@@ -901,9 +898,12 @@ function createAppServer(options = {}) {
   function close() {
     return new Promise((resolve) => {
       wsServer.closeAll();
-      server.close(() => {
-        db.close();
-        resolve();
+      server.close(async () => {
+        try {
+          await db.close();
+        } finally {
+          resolve();
+        }
       });
     });
   }
@@ -913,9 +913,16 @@ function createAppServer(options = {}) {
 
 if (require.main === module) {
   const app = createAppServer();
-  app.server.listen(app.port, app.host, () => {
-    process.stdout.write(`Daobee full-stack server running at http://${app.host === '127.0.0.1' ? 'localhost' : app.host}:${app.port}\n`);
-  });
+  app.db.ready
+    .then(() => {
+      app.server.listen(app.port, app.host, () => {
+        process.stdout.write(`Daobee full-stack server running at http://${app.host === '127.0.0.1' ? 'localhost' : app.host}:${app.port} (db: ${app.db.mode})\n`);
+      });
+    })
+    .catch((err) => {
+      process.stderr.write(`Failed to initialize database (${app.db.mode}): ${err.message}\n`);
+      process.exit(1);
+    });
 }
 
 module.exports = { createAppServer };

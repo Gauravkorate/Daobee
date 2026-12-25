@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS users (
   avatar_file TEXT NOT NULL DEFAULT '',
   avatar_emoji VARCHAR(8) NOT NULL DEFAULT '🐝',
   age_verified BOOLEAN NOT NULL DEFAULT TRUE,
+  free_games_used INTEGER NOT NULL DEFAULT 0,
+  free_games_date TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -39,7 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_transactions_user_created ON transactions (user_i
 
 CREATE TABLE IF NOT EXISTS matches (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  tier_amount INTEGER NOT NULL CHECK (tier_amount IN (30, 50, 100)),
+  tier_amount INTEGER NOT NULL CHECK (tier_amount IN (0, 30, 50, 100)),
   duration_sec INTEGER NOT NULL CHECK (duration_sec IN (7, 11, 17)),
   player1_id UUID NOT NULL REFERENCES users(id),
   player2_id UUID REFERENCES users(id),
@@ -61,6 +63,34 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   user_id UUID REFERENCES users(id) ON DELETE SET NULL,
   event VARCHAR(64) NOT NULL,
   ip_hash VARCHAR(64),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS payment_orders (
+  order_id TEXT PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  amount INTEGER NOT NULL CHECK (amount >= 100),
+  provider VARCHAR(32) NOT NULL,
+  status VARCHAR(24) NOT NULL,
+  payment_url TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  paid_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS withdrawal_requests (
+  id TEXT PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  gross_amount INTEGER NOT NULL CHECK (gross_amount >= 240),
+  fee_amount INTEGER NOT NULL CHECK (fee_amount >= 0),
+  net_amount INTEGER NOT NULL CHECK (net_amount >= 0),
+  upi_id VARCHAR(64) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending_24h',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS avatars (
+  filename TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

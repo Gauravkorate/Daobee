@@ -13,7 +13,12 @@ function todayIstDate() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 }
 
-function createDatabase(dataDir) {
+function createDatabase(dataDir, options = {}) {
+  if (!options.forceSqlite && process.env.DATABASE_URL && process.env.DATABASE_URL.trim()) {
+    const { createPgDatabase } = require('./db_pg');
+    return createPgDatabase(process.env.DATABASE_URL.trim(), dataDir);
+  }
+
   fs.mkdirSync(dataDir, { recursive: true });
   const avatarsDir = path.join(dataDir, 'avatars');
   fs.mkdirSync(avatarsDir, { recursive: true });
@@ -105,6 +110,12 @@ function createDatabase(dataDir) {
       net_amount INTEGER NOT NULL CHECK (net_amount >= 0),
       upi_id TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending_24h',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS avatars (
+      filename TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
   `);
@@ -242,6 +253,37 @@ function createDatabase(dataDir) {
     const nextEmoji = typeof avatarEmoji === 'string' ? avatarEmoji : current.avatar_emoji;
     db.prepare('UPDATE users SET avatar_file = ?, avatar_emoji = ? WHERE id = ?').run(nextFile, nextEmoji, userId);
     return getUserProfile(userId);
+  }
+
+  function saveAvatarFile(filename, buffer) {
+    const b64 = Buffer.from(buffer).toString('base64');
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO avatars (filename, data, created_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(filename) DO UPDATE SET data = excluded.data, created_at = excluded.created_at
+    `).run(String(filename), b64, now);
+  }
+
+  function getAvatarFile(filename) {
+    const row = db.prepare('SELECT data FROM avatars WHERE filename = ?').get(String(filename));
+    if (row && row.data) {
+      return Buffer.from(row.data, 'base64');
+    }
+    const full = path.join(avatarsDir, String(filename));
+    if (full.startsWith(avatarsDir + path.sep) && fs.existsSync(full)) {
+      return fs.readFileSync(full);
+    }
+    return null;
+  }
+
+  function deleteAvatarFile(filename) {
+    if (!filename) return;
+    db.prepare('DELETE FROM avatars WHERE filename = ?').run(String(filename));
+    const full = path.join(avatarsDir, String(filename));
+    if (full.startsWith(avatarsDir + path.sep) && fs.existsSync(full)) {
+      try { fs.unlinkSync(full); } catch { /* ignore */ }
+    }
   }
 
   function setMfaPending(userId, secret) {
@@ -596,6 +638,8 @@ function createDatabase(dataDir) {
   }
 
   return {
+    mode: 'sqlite',
+    ready: Promise.resolve(),
     avatarsDir,
     getUserById,
     getUserByEmail,
@@ -603,6 +647,9 @@ function createDatabase(dataDir) {
     createUser,
     createGuestUser,
     updateAvatar,
+    saveAvatarFile,
+    getAvatarFile,
+    deleteAvatarFile,
     setMfaPending,
     enableMfa,
     disableMfa,

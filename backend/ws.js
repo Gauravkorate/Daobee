@@ -41,7 +41,7 @@ function attachWebSocketServer(httpServer, { path = '/ws', authenticate, isOrigi
   }, 25000);
   heartbeat.unref?.();
 
-  httpServer.on('upgrade', (req, socket) => {
+  httpServer.on('upgrade', async (req, socket) => {
     const reqPath = (req.url || '').split('?')[0];
     if (reqPath !== path) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
@@ -64,7 +64,13 @@ function attachWebSocketServer(httpServer, { path = '/ws', authenticate, isOrigi
       return;
     }
 
-    const user = authenticate ? authenticate(req) : null;
+    let user = null;
+    try {
+      user = authenticate ? await authenticate(req) : null;
+    } catch {
+      user = null;
+    }
+    if (socket.destroyed) return;
     if (!user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
