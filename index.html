@@ -665,12 +665,21 @@
 
       <!-- CALL & SHOUT CONTROLS -->
       <div class="call-controls">
-        <button type="button" id="btn-toggle-cam" class="btn-subtle">Cam On</button>
-        <button type="button" id="btn-toggle-mic" class="btn-subtle">Mic On</button>
+        <button type="button" id="btn-toggle-cam" class="media-toggle-btn is-off" aria-pressed="false">
+          <span class="media-toggle-dot" aria-hidden="true"></span>
+          <span class="media-toggle-label">Camera</span>
+          <span id="cam-state-pill" class="media-state-pill">OFF</span>
+        </button>
+        <button type="button" id="btn-toggle-mic" class="media-toggle-btn is-off" aria-pressed="false">
+          <span class="media-toggle-dot" aria-hidden="true"></span>
+          <span class="media-toggle-label">Mic</span>
+          <span id="mic-state-pill" class="media-state-pill">OFF</span>
+        </button>
         <button type="button" id="btn-demo-shout" class="btn-primary btn-shout-boost">
           Hold / Space to Shout Boost
         </button>
       </div>
+      <p id="media-permission-note" class="media-permission-note" role="status" hidden></p>
     </main>
   </section>
 

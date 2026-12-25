@@ -67,6 +67,9 @@
 
         btnToggleCam: document.getElementById('btn-toggle-cam'),
         btnToggleMic: document.getElementById('btn-toggle-mic'),
+        camStatePill: document.getElementById('cam-state-pill'),
+        micStatePill: document.getElementById('mic-state-pill'),
+        mediaPermissionNote: document.getElementById('media-permission-note'),
         btnDemoShout: document.getElementById('btn-demo-shout'),
       };
 
@@ -286,6 +289,7 @@
       this.el.tileLocal.classList.remove('is-leading');
       this.el.tileRemote.classList.remove('is-leading');
       this.setAntiCheatBadge('verified', 'Server Voice Shield Ready');
+      this.setMediaPermissionNote('');
 
       this.updateMeterUI();
       this.setOverlay('matching');
@@ -359,6 +363,51 @@
       }
     }
 
+    setMediaPermissionNote(text) {
+      if (!this.el.mediaPermissionNote) return;
+      if (text) {
+        this.el.mediaPermissionNote.textContent = text;
+        this.el.mediaPermissionNote.hidden = false;
+      } else {
+        this.el.mediaPermissionNote.textContent = '';
+        this.el.mediaPermissionNote.hidden = true;
+      }
+    }
+
+    setupAudioAnalyser(stream) {
+      try {
+        if (this.audioContext) {
+          this.audioContext.close().catch(() => {});
+          this.audioContext = null;
+        }
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.audioContext = new AudioCtx();
+        const source = this.audioContext.createMediaStreamSource(stream);
+        this.analyser = this.audioContext.createAnalyser();
+        this.analyser.fftSize = 2048;
+        this.analyser.smoothingTimeConstant = 0.22;
+        source.connect(this.analyser);
+        this.timeData = new Float32Array(this.analyser.fftSize);
+        this.freqData = new Float32Array(this.analyser.frequencyBinCount);
+      } catch {
+        this.hasLiveMic = false;
+      }
+    }
+
+    syncTrackToPeerConnection(track) {
+      if (!this.peerConnection || !track || !this.mediaStream) return;
+      try {
+        const sender = this.peerConnection.getSenders().find((s) => s.track && s.track.kind === track.kind);
+        if (sender) {
+          sender.replaceTrack(track).catch(() => {});
+        } else {
+          this.peerConnection.addTrack(track, this.mediaStream);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     attachStream(stream) {
       this.mediaStream = stream;
       this.hasLiveCam = stream.getVideoTracks().length > 0;
@@ -375,21 +424,10 @@
       }
 
       if (this.hasLiveMic) {
-        try {
-          const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          this.audioContext = new AudioCtx();
-          const source = this.audioContext.createMediaStreamSource(stream);
-          this.analyser = this.audioContext.createAnalyser();
-          this.analyser.fftSize = 2048;
-          this.analyser.smoothingTimeConstant = 0.22;
-          source.connect(this.analyser);
-          this.timeData = new Float32Array(this.analyser.fftSize);
-          this.freqData = new Float32Array(this.analyser.frequencyBinCount);
-        } catch {
-          this.hasLiveMic = false;
-        }
+        this.setupAudioAnalyser(stream);
       }
 
+      this.setMediaPermissionNote('');
       this.syncMediaControlButtons();
     }
 
@@ -404,10 +442,15 @@
       const camActive = this.hasLiveCam && this.camEnabled;
       const micActive = this.hasLiveMic && this.micEnabled;
 
-      this.el.btnToggleCam.textContent = camActive ? 'Cam On' : 'Cam Off';
+      this.el.btnToggleCam.classList.toggle('is-on', camActive);
       this.el.btnToggleCam.classList.toggle('is-off', !camActive);
-      this.el.btnToggleMic.textContent = micActive ? 'Mic On' : 'Mic Off';
+      this.el.btnToggleCam.setAttribute('aria-pressed', String(camActive));
+      if (this.el.camStatePill) this.el.camStatePill.textContent = camActive ? 'ON' : 'OFF';
+
+      this.el.btnToggleMic.classList.toggle('is-on', micActive);
       this.el.btnToggleMic.classList.toggle('is-off', !micActive);
+      this.el.btnToggleMic.setAttribute('aria-pressed', String(micActive));
+      if (this.el.micStatePill) this.el.micStatePill.textContent = micActive ? 'ON' : 'OFF';
 
       if (micActive) {
         this.el.localMicStatus.textContent = 'MIC LIVE';
@@ -420,20 +463,81 @@
       }
     }
 
-    toggleCamera() {
-      if (!this.mediaStream || !this.hasLiveCam) return;
+    async toggleCamera() {
+      if (!this.hasLiveCam) {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          this.setMediaPermissionNote('Camera is unavailable in this browser.');
+          this.syncMediaControlButtons();
+          return;
+        }
+        try {
+          const camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+            audio: false,
+          });
+          const videoTrack = camStream.getVideoTracks()[0];
+          if (!videoTrack) throw new Error('No video track');
+          if (!this.mediaStream) this.mediaStream = new MediaStream();
+          this.mediaStream.addTrack(videoTrack);
+          this.hasLiveCam = true;
+          this.camEnabled = true;
+          this.el.localVideo.srcObject = this.mediaStream;
+          this.el.localVideo.hidden = false;
+          this.el.localFallback.hidden = true;
+          this.syncTrackToPeerConnection(videoTrack);
+          this.setMediaPermissionNote('');
+          this.syncMediaControlButtons();
+        } catch {
+          this.setMediaPermissionNote('Camera permission blocked or no camera found. Click the site settings icon in your address bar to Allow Camera, then tap Camera again.');
+          this.syncMediaControlButtons();
+        }
+        return;
+      }
+
       this.camEnabled = !this.camEnabled;
       this.mediaStream.getVideoTracks().forEach((t) => { t.enabled = this.camEnabled; });
       this.el.localVideo.hidden = !this.camEnabled;
       this.el.localFallback.hidden = this.camEnabled;
       this.el.localFallbackNote.textContent = this.camEnabled ? '' : 'Camera paused';
+      this.setMediaPermissionNote('');
       this.syncMediaControlButtons();
     }
 
-    toggleMic() {
-      if (!this.mediaStream || !this.hasLiveMic) return;
+    async toggleMic() {
+      if (!this.hasLiveMic) {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          this.setMediaPermissionNote('Microphone is unavailable in this browser.');
+          this.syncMediaControlButtons();
+          return;
+        }
+        try {
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          });
+          const audioTrack = micStream.getAudioTracks()[0];
+          if (!audioTrack) throw new Error('No audio track');
+          if (!this.mediaStream) this.mediaStream = new MediaStream();
+          this.mediaStream.addTrack(audioTrack);
+          this.hasLiveMic = true;
+          this.micEnabled = true;
+          this.setupAudioAnalyser(this.mediaStream);
+          this.syncTrackToPeerConnection(audioTrack);
+          this.setMediaPermissionNote('');
+          this.syncMediaControlButtons();
+        } catch {
+          this.setMediaPermissionNote('Microphone permission blocked or no mic found. Click the site settings icon in your address bar to Allow Microphone, then tap Mic again.');
+          this.syncMediaControlButtons();
+        }
+        return;
+      }
+
       this.micEnabled = !this.micEnabled;
       this.mediaStream.getAudioTracks().forEach((t) => { t.enabled = this.micEnabled; });
+      if (this.micEnabled && this.audioContext?.state === 'suspended') {
+        this.audioContext.resume().catch(() => {});
+      }
+      this.setMediaPermissionNote('');
       this.syncMediaControlButtons();
     }
 
@@ -954,6 +1058,7 @@
     cleanupMatchResources() {
       this.phase = 'idle';
       this.setDemoShout(false);
+      this.setMediaPermissionNote('');
       this.closePeerConnection();
 
       if (this.rafId !== null) {
