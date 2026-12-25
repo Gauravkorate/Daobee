@@ -1,0 +1,988 @@
+(() => {
+  'use strict';
+
+  const TIERS = {
+    0: { amount: 0, duration: 7, prize: 0, name: 'Free Practice', isFree: true },
+    30: { amount: 30, duration: 7, prize: 60, name: 'Quick Roar' },
+    50: { amount: 50, duration: 11, prize: 100, name: 'Power Scream' },
+    100: { amount: 100, duration: 17, prize: 200, name: 'Mega Roar' },
+  };
+
+  class DaobeeBattle {
+    constructor(callbacks = {}) {
+      this.callbacks = callbacks;
+
+      this.el = {
+        tierBadge: document.getElementById('battle-tier-badge'),
+        prizeBadge: document.getElementById('battle-prize-badge'),
+        battleStatus: document.getElementById('battle-status'),
+        battleTimer: document.getElementById('battle-timer'),
+        bannerLocalPeak: document.getElementById('banner-local-peak'),
+        bannerRemotePeak: document.getElementById('banner-remote-peak'),
+        tugLocalFill: document.getElementById('tug-local-fill'),
+
+        tileLocal: document.getElementById('tile-local'),
+        tileRemote: document.getElementById('tile-remote'),
+        localVideo: document.getElementById('local-video'),
+        localFallback: document.getElementById('local-avatar-fallback'),
+        localFallbackImg: document.getElementById('local-fallback-img'),
+        localFallbackEmoji: document.getElementById('local-fallback-emoji'),
+        localFallbackNote: document.getElementById('local-fallback-note'),
+        localName: document.getElementById('local-name'),
+        localMicStatus: document.getElementById('local-mic-status'),
+        localAnticheatStatus: document.getElementById('local-anticheat-status'),
+        localWaveCanvas: document.getElementById('local-wave-canvas'),
+        localCurrentDb: document.getElementById('local-current-db'),
+        localPeakDb: document.getElementById('local-peak-db'),
+        localMeterFill: document.getElementById('local-meter-fill'),
+
+        remoteVideo: document.getElementById('remote-video'),
+        remoteCanvas: document.getElementById('remote-video-canvas'),
+        remoteName: document.getElementById('remote-name'),
+        remoteTierTag: document.getElementById('remote-tier-tag'),
+        remoteCurrentDb: document.getElementById('remote-current-db'),
+        remotePeakDb: document.getElementById('remote-peak-db'),
+        remoteMeterFill: document.getElementById('remote-meter-fill'),
+
+        overlayMatching: document.getElementById('overlay-matching'),
+        matchingTierPill: document.getElementById('matching-tier-pill'),
+        matchingStatusText: document.getElementById('matching-status-text'),
+
+        overlayCountdown: document.getElementById('overlay-countdown'),
+        countdownMatchLabel: document.getElementById('countdown-match-label'),
+        countdownNumber: document.getElementById('countdown-number'),
+        countdownHint: document.getElementById('countdown-hint'),
+
+        overlayResult: document.getElementById('overlay-result'),
+        resultBadge: document.getElementById('result-badge'),
+        resultTitle: document.getElementById('result-title'),
+        resultSubtitle: document.getElementById('result-subtitle'),
+        resultLocalPeak: document.getElementById('result-local-peak'),
+        resultLocalAvg: document.getElementById('result-local-avg'),
+        resultRemoteWho: document.getElementById('result-remote-who'),
+        resultRemotePeak: document.getElementById('result-remote-peak'),
+        resultRemoteAvg: document.getElementById('result-remote-avg'),
+        resultPayoutBox: document.getElementById('result-payout-box'),
+        btnRematch: document.getElementById('btn-rematch'),
+
+        btnToggleCam: document.getElementById('btn-toggle-cam'),
+        btnToggleMic: document.getElementById('btn-toggle-mic'),
+        btnDemoShout: document.getElementById('btn-demo-shout'),
+      };
+
+      this.localWaveCtx = this.el.localWaveCanvas.getContext('2d');
+      this.remoteCtx = this.el.remoteCanvas.getContext('2d');
+      this.antiCheat = new window.DaobeeAntiCheat();
+
+      this.ws = null;
+      this.peerConnection = null;
+      this.pendingIce = [];
+      this.hasRemoteVideoStream = false;
+
+      this.phase = 'idle'; // idle | matching | countdown | shouting | result
+      this.tier = TIERS[50];
+      this.playerName = 'You';
+      this.opponent = { name: 'Opponent', city: 'Hive', hue: 195, avatarEmoji: '🦊', isBot: false };
+
+      this.muted = false;
+      this.sfxCtx = null;
+
+      this.mediaStream = null;
+      this.audioContext = null;
+      this.analyser = null;
+      this.timeData = null;
+      this.freqData = null;
+      this.camEnabled = true;
+      this.micEnabled = true;
+      this.hasLiveMic = false;
+      this.hasLiveCam = false;
+
+      this.demoShoutActive = false;
+      this.demoShoutLevel = 0;
+
+      this.localCurrentDb = 30;
+      this.localPeakDb = 0;
+      this.remoteCurrentDb = 30;
+      this.remotePeakDb = 0;
+
+      this.remainingTime = 0;
+      this.elapsed = 0;
+      this.lastFrameTime = 0;
+      this.lastTelemetrySentAt = 0;
+      this.rafId = null;
+    }
+
+    static getTierConfig(amount) {
+      return TIERS[Number(amount)] || TIERS[50];
+    }
+
+    connectSocket() {
+      if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/ws`;
+      const ws = new WebSocket(url);
+      this.ws = ws;
+
+      ws.addEventListener('message', (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        this.handleServerMessage(msg);
+      });
+
+      ws.addEventListener('close', () => {
+        if (this.ws === ws) this.ws = null;
+      });
+    }
+
+    disconnectSocket() {
+      if (this.ws) {
+        try {
+          this.ws.close(1000);
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+      }
+    }
+
+    sendWs(payload) {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
+
+    setMuted(muted) {
+      this.muted = Boolean(muted);
+    }
+
+    setDemoShout(active) {
+      // Boost is strictly a no-mic fallback. With a live mic attached it is disabled.
+      if (active && this.hasLiveMic) active = false;
+      this.demoShoutActive = Boolean(active);
+      this.el.btnDemoShout.classList.toggle('is-shouting', this.demoShoutActive);
+    }
+
+    reducedMotion() {
+      return (
+        document.body.classList.contains('motion-paused') ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      );
+    }
+
+    playCue(freq, duration, type = 'sine', gainPeak = 0.08, slideTo = null) {
+      if (this.muted) return;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      if (!this.sfxCtx) this.sfxCtx = new AudioCtx();
+      if (this.sfxCtx.state === 'suspended') {
+        this.sfxCtx.resume().catch(() => {});
+      }
+
+      const now = this.sfxCtx.currentTime;
+      const osc = this.sfxCtx.createOscillator();
+      const gain = this.sfxCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      osc.connect(gain);
+      gain.connect(this.sfxCtx.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    }
+
+    applyPlayerAvatarFallback(avatarUrl, avatarEmoji) {
+      if (avatarUrl) {
+        this.el.localFallbackImg.src = avatarUrl;
+        this.el.localFallbackImg.hidden = false;
+        this.el.localFallbackEmoji.hidden = true;
+      } else {
+        this.el.localFallbackImg.hidden = true;
+        this.el.localFallbackImg.removeAttribute('src');
+        this.el.localFallbackEmoji.textContent = avatarEmoji || '🐝';
+        this.el.localFallbackEmoji.hidden = false;
+      }
+    }
+
+    setAntiCheatBadge(mode, text) {
+      const badge = this.el.localAnticheatStatus;
+      if (!badge) return;
+      badge.classList.remove('is-verified', 'is-warning', 'is-cheat');
+      if (mode === 'verified') badge.classList.add('is-verified');
+      else if (mode === 'warning') badge.classList.add('is-warning');
+      else if (mode === 'cheat') badge.classList.add('is-cheat');
+      badge.textContent = text;
+    }
+
+    async waitForSocketOpen() {
+      this.connectSocket();
+      if (this.ws?.readyState === WebSocket.OPEN) return true;
+      return new Promise((resolve) => {
+        const ws = this.ws;
+        if (!ws) {
+          resolve(false);
+          return;
+        }
+        const timer = window.setTimeout(() => resolve(false), 5000);
+        ws.addEventListener('open', () => {
+          window.clearTimeout(timer);
+          resolve(true);
+        }, { once: true });
+        ws.addEventListener('error', () => {
+          window.clearTimeout(timer);
+          resolve(false);
+        }, { once: true });
+      });
+    }
+
+    async startMatch(tierAmount, playerProfile = {}) {
+      this.cleanupMatchResources();
+      this.antiCheat.reset();
+
+      this.tier = DaobeeBattle.getTierConfig(tierAmount);
+      this.playerName = playerProfile.name || 'You';
+      this.opponent = { name: 'Matching...', city: '', hue: 195, avatarEmoji: '🦊', isBot: false };
+      this.applyPlayerAvatarFallback(playerProfile.avatarUrl, playerProfile.avatarEmoji);
+
+      this.localCurrentDb = 30;
+      this.localPeakDb = 0;
+      this.remoteCurrentDb = 30;
+      this.remotePeakDb = 0;
+      this.remainingTime = this.tier.duration;
+      this.elapsed = 0;
+      this.hasRemoteVideoStream = false;
+      this.phase = 'matching';
+
+      this.el.remoteVideo.hidden = true;
+      this.el.remoteVideo.srcObject = null;
+      this.el.remoteCanvas.hidden = false;
+
+      const roomLabel = this.tier.amount === 0 ? 'Free Room' : `₹${this.tier.amount} Room`;
+      const prizeLabel = this.tier.amount === 0 ? 'FREE' : `₹${this.tier.prize}`;
+      this.el.tierBadge.textContent = `${roomLabel} · ${this.tier.duration}s`;
+      this.el.prizeBadge.textContent = prizeLabel;
+      this.el.localName.textContent = `${this.playerName} (You)`;
+      this.el.remoteName.textContent = 'Searching...';
+      this.el.remoteTierTag.textContent = this.tier.amount === 0 ? 'LIVE • FREE' : `LIVE • ₹${this.tier.amount}`;
+      this.el.battleStatus.textContent = `Queueing ${roomLabel}`;
+      this.el.battleTimer.textContent = `${this.tier.duration.toFixed(1)}s`;
+      this.el.matchingTierPill.textContent = `${roomLabel} · ${this.tier.duration}s`;
+      this.el.matchingStatusText.textContent = `Waiting for another real ${roomLabel} player — or tap "Match AI Challenger" below to test solo.`;
+      this.el.btnRematch.textContent = this.tier.amount === 0 ? 'Rematch (Free)' : `Rematch (₹${this.tier.amount})`;
+
+      this.el.tileLocal.classList.remove('is-leading');
+      this.el.tileRemote.classList.remove('is-leading');
+      this.setAntiCheatBadge('verified', 'Server Voice Shield Ready');
+
+      this.updateMeterUI();
+      this.setOverlay('matching');
+      this.resizeCanvases();
+
+      this.lastFrameTime = performance.now();
+      this.rafId = window.requestAnimationFrame((t) => this.loop(t));
+
+      await this.initMedia();
+      const ready = await this.waitForSocketOpen();
+      if (!ready) {
+        this.callbacks.onError?.('Could not connect to matchmaking server. Please refresh.');
+        return;
+      }
+
+      if (this.phase === 'matching') {
+        this.sendWs({ type: 'join_queue', tier: this.tier.amount });
+      }
+    }
+
+    requestAiOpponent() {
+      if (this.phase !== 'matching') return;
+      this.el.matchingStatusText.textContent = 'Starting server-arbitrated AI practice match...';
+      this.sendWs({ type: 'play_bot', tier: this.tier.amount });
+    }
+
+    cancelOrLeave() {
+      if (this.phase === 'matching') {
+        this.sendWs({ type: 'cancel_queue' });
+      } else if (this.phase === 'countdown' || this.phase === 'shouting') {
+        this.sendWs({ type: 'leave_match' });
+      }
+      this.cleanupMatchResources();
+    }
+
+    async initMedia() {
+      this.hasLiveCam = false;
+      this.hasLiveMic = false;
+      this.camEnabled = true;
+      this.micEnabled = true;
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        this.applyMediaFallbackUI('Browser media unavailable — use Shout Boost');
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        });
+        if (this.phase === 'idle') {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        this.attachStream(stream);
+      } catch {
+        try {
+          const audioOnly = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          });
+          if (this.phase === 'idle') {
+            audioOnly.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          this.attachStream(audioOnly);
+        } catch {
+          this.applyMediaFallbackUI('Mic/Cam off — Hold Space or Shout Boost!');
+        }
+      }
+    }
+
+    attachStream(stream) {
+      this.mediaStream = stream;
+      this.hasLiveCam = stream.getVideoTracks().length > 0;
+      this.hasLiveMic = stream.getAudioTracks().length > 0;
+
+      if (this.hasLiveCam) {
+        this.el.localVideo.srcObject = stream;
+        this.el.localVideo.hidden = false;
+        this.el.localFallback.hidden = true;
+      } else {
+        this.el.localVideo.hidden = true;
+        this.el.localFallback.hidden = false;
+        this.el.localFallbackNote.textContent = 'Audio-only mode';
+      }
+
+      if (this.hasLiveMic) {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          this.audioContext = new AudioCtx();
+          const source = this.audioContext.createMediaStreamSource(stream);
+          this.analyser = this.audioContext.createAnalyser();
+          this.analyser.fftSize = 2048;
+          this.analyser.smoothingTimeConstant = 0.22;
+          source.connect(this.analyser);
+          this.timeData = new Float32Array(this.analyser.fftSize);
+          this.freqData = new Float32Array(this.analyser.frequencyBinCount);
+        } catch {
+          this.hasLiveMic = false;
+        }
+      }
+
+      this.syncMediaControlButtons();
+    }
+
+    applyMediaFallbackUI(note) {
+      this.el.localVideo.hidden = true;
+      this.el.localFallback.hidden = false;
+      this.el.localFallbackNote.textContent = note;
+      this.syncMediaControlButtons();
+    }
+
+    syncMediaControlButtons() {
+      const camActive = this.hasLiveCam && this.camEnabled;
+      const micActive = this.hasLiveMic && this.micEnabled;
+
+      this.el.btnToggleCam.textContent = camActive ? 'Cam On' : 'Cam Off';
+      this.el.btnToggleCam.classList.toggle('is-off', !camActive);
+      this.el.btnToggleMic.textContent = micActive ? 'Mic On' : 'Mic Off';
+      this.el.btnToggleMic.classList.toggle('is-off', !micActive);
+
+      if (micActive) {
+        this.el.localMicStatus.textContent = 'MIC LIVE';
+        this.el.localMicStatus.style.color = '#38e8b0';
+        this.setAntiCheatBadge('verified', 'Single Voice Shield · 100%');
+      } else {
+        this.el.localMicStatus.textContent = 'DEMO BOOST READY';
+        this.el.localMicStatus.style.color = '#ffd452';
+        this.setAntiCheatBadge('verified', 'Demo Mode · Attach Mic for Shield');
+      }
+    }
+
+    toggleCamera() {
+      if (!this.mediaStream || !this.hasLiveCam) return;
+      this.camEnabled = !this.camEnabled;
+      this.mediaStream.getVideoTracks().forEach((t) => { t.enabled = this.camEnabled; });
+      this.el.localVideo.hidden = !this.camEnabled;
+      this.el.localFallback.hidden = this.camEnabled;
+      this.el.localFallbackNote.textContent = this.camEnabled ? '' : 'Camera paused';
+      this.syncMediaControlButtons();
+    }
+
+    toggleMic() {
+      if (!this.mediaStream || !this.hasLiveMic) return;
+      this.micEnabled = !this.micEnabled;
+      this.mediaStream.getAudioTracks().forEach((t) => { t.enabled = this.micEnabled; });
+      this.syncMediaControlButtons();
+    }
+
+    /* ---------- WebRTC Face-to-Face Video Call ---------- */
+    createPeerConnection() {
+      this.closePeerConnection();
+      const iceServers = window.DaobeeStore.getConfig().iceServers || [{ urls: 'stun:stun.l.google.com:19302' }];
+      const pc = new RTCPeerConnection({ iceServers });
+      this.peerConnection = pc;
+
+      if (this.mediaStream) {
+        this.mediaStream.getTracks().forEach((track) => {
+          pc.addTrack(track, this.mediaStream);
+        });
+      }
+
+      pc.addEventListener('icecandidate', (event) => {
+        if (event.candidate) {
+          this.sendWs({ type: 'webrtc_ice', payload: event.candidate });
+        }
+      });
+
+      pc.addEventListener('track', (event) => {
+        const [stream] = event.streams;
+        if (stream) {
+          this.el.remoteVideo.srcObject = stream;
+          this.el.remoteVideo.hidden = false;
+          this.el.remoteCanvas.hidden = true;
+          this.hasRemoteVideoStream = true;
+        }
+      });
+
+      return pc;
+    }
+
+    async startWebRtcOffer() {
+      if (typeof RTCPeerConnection === 'undefined') return;
+      try {
+        const pc = this.createPeerConnection();
+        const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+        await pc.setLocalDescription(offer);
+        this.sendWs({ type: 'webrtc_offer', payload: offer });
+      } catch {
+        // Fallback canvas remains visible if WebRTC fails
+      }
+    }
+
+    async handleWebRtcOffer(offer) {
+      if (typeof RTCPeerConnection === 'undefined') return;
+      try {
+        const pc = this.createPeerConnection();
+        await pc.setRemoteDescription(offer);
+        await this.flushPendingIce(pc);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        this.sendWs({ type: 'webrtc_answer', payload: answer });
+      } catch {
+        // ignore
+      }
+    }
+
+    async handleWebRtcAnswer(answer) {
+      if (!this.peerConnection) return;
+      try {
+        await this.peerConnection.setRemoteDescription(answer);
+        await this.flushPendingIce(this.peerConnection);
+      } catch {
+        // ignore
+      }
+    }
+
+    async handleWebRtcIce(candidate) {
+      if (!candidate) return;
+      if (this.peerConnection?.remoteDescription) {
+        try {
+          await this.peerConnection.addIceCandidate(candidate);
+        } catch {
+          // ignore
+        }
+      } else {
+        this.pendingIce.push(candidate);
+      }
+    }
+
+    async flushPendingIce(pc) {
+      while (this.pendingIce.length > 0) {
+        const cand = this.pendingIce.shift();
+        try {
+          await pc.addIceCandidate(cand);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    closePeerConnection() {
+      this.pendingIce = [];
+      this.hasRemoteVideoStream = false;
+      if (this.peerConnection) {
+        try {
+          this.peerConnection.close();
+        } catch {
+          // ignore
+        }
+        this.peerConnection = null;
+      }
+      if (this.el.remoteVideo) {
+        this.el.remoteVideo.srcObject = null;
+        this.el.remoteVideo.hidden = true;
+      }
+      if (this.el.remoteCanvas) {
+        this.el.remoteCanvas.hidden = false;
+      }
+    }
+
+    /* ---------- WebSocket Server Message Router ---------- */
+    handleServerMessage(msg) {
+      switch (msg.type) {
+        case 'room_counts':
+          this.callbacks.onRoomCounts?.(msg.counts);
+          break;
+
+        case 'queue_joined':
+          this.el.matchingStatusText.textContent = `In ₹${msg.tier.amount} queue (${msg.queueSize} waiting). Tap "Match AI Challenger" anytime to practice solo.`;
+          break;
+
+        case 'error':
+          if (msg.profile) this.callbacks.onProfileUpdate?.(msg.profile);
+          if (msg.code === 'insufficient_balance' || msg.code === 'free_limit_reached') {
+            this.cleanupMatchResources();
+            this.callbacks.onInsufficientBalance?.(msg.message);
+          } else {
+            this.callbacks.onError?.(msg.message);
+          }
+          break;
+
+        case 'match_found':
+          if (msg.profile) this.callbacks.onProfileUpdate?.(msg.profile);
+          this.phase = 'countdown';
+          this.tier = msg.tier || this.tier;
+          this.opponent = msg.opponent || this.opponent;
+          this.el.remoteName.textContent = `${this.opponent.name} (Lv. ${this.opponent.level || 1})`;
+          this.el.battleStatus.textContent = msg.isBot ? 'Matched with AI Practice Bot' : 'Live 1v1 Video Call Connected';
+          this.el.countdownMatchLabel.textContent = `Matched with ${this.opponent.name} · ₹${this.tier.amount} Room`;
+          this.playCue(523.25, 0.14, 'triangle', 0.08, 659.25);
+          this.setOverlay('countdown');
+
+          if (!msg.isBot && msg.initiator) {
+            this.startWebRtcOffer();
+          }
+          break;
+
+        case 'countdown_tick':
+          this.el.countdownNumber.textContent = String(msg.value);
+          if (msg.value === 'SHOUT!') {
+            this.playCue(784, 0.25, 'triangle', 0.09, 987.77);
+          } else {
+            this.playCue(440, 0.11, 'sine', 0.07);
+          }
+          break;
+
+        case 'shout_start':
+          this.phase = 'shouting';
+          this.antiCheat.reset();
+          this.localPeakDb = 0;
+          this.remotePeakDb = 0;
+          this.remainingTime = Number(msg.durationSec) || this.tier.duration;
+          this.setOverlay('none');
+          this.el.battleStatus.textContent = 'SHOUT NOW! (1 VOICE ONLY)';
+          break;
+
+        case 'timer_tick':
+          this.remainingTime = Math.max(0, Number(msg.remainingMs || 0) / 1000);
+          this.el.battleTimer.textContent = `${this.remainingTime.toFixed(1)}s`;
+          break;
+
+        case 'opponent_meter':
+          this.remoteCurrentDb = Number(msg.currentDb) || 30;
+          this.remotePeakDb = Number(msg.peakDb) || this.remotePeakDb;
+          break;
+
+        case 'server_integrity':
+          if (typeof msg.peakDb === 'number') {
+            this.localPeakDb = msg.peakDb;
+          }
+          if (msg.warning) {
+            this.setAntiCheatBadge('warning', `⚠ ${msg.reasonText}`);
+          } else if (this.hasLiveMic && this.micEnabled) {
+            this.setAntiCheatBadge('verified', `Single Voice Verified · ${msg.integrityScore}%`);
+          }
+          break;
+
+        case 'webrtc_offer':
+          this.handleWebRtcOffer(msg.payload);
+          break;
+
+        case 'webrtc_answer':
+          this.handleWebRtcAnswer(msg.payload);
+          break;
+
+        case 'webrtc_ice':
+          this.handleWebRtcIce(msg.payload);
+          break;
+
+        case 'match_cancelled':
+          if (msg.profile) this.callbacks.onProfileUpdate?.(msg.profile);
+          this.cleanupMatchResources();
+          this.callbacks.onMatchCancelled?.(msg.message);
+          break;
+
+        case 'match_result':
+          this.phase = 'result';
+          this.setDemoShout(false);
+          this.closePeerConnection();
+          if (msg.profile) this.callbacks.onProfileUpdate?.(msg.profile);
+
+          if (msg.cheated) {
+            this.setAntiCheatBadge('cheat', `DISQUALIFIED: ${msg.cheatReason}`);
+            this.playCue(311, 0.24, 'sawtooth', 0.06, 175);
+          } else if (msg.outcome === 'win') {
+            this.playCue(523.25, 0.16, 'triangle', 0.09, 783.99);
+            window.setTimeout(() => this.playCue(783.99, 0.25, 'triangle', 0.09, 1046.5), 140);
+          } else if (msg.outcome === 'loss') {
+            this.playCue(311, 0.24, 'sawtooth', 0.06, 175);
+          } else {
+            this.playCue(440, 0.2, 'sine', 0.07);
+          }
+
+          this.el.battleStatus.textContent = msg.cheated ? 'Disqualified · Cheat Detected' : 'Verdict Settled by Server';
+          this.renderResultOverlay(msg);
+          this.setOverlay('result');
+          break;
+
+        default:
+          break;
+      }
+    }
+
+    setOverlay(mode) {
+      this.el.overlayMatching.hidden = mode !== 'matching';
+      this.el.overlayCountdown.hidden = mode !== 'countdown';
+      this.el.overlayResult.hidden = mode !== 'result';
+    }
+
+    resizeCanvases() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      const waveRect = this.el.localWaveCanvas.getBoundingClientRect();
+      if (waveRect.width > 0 && waveRect.height > 0) {
+        this.el.localWaveCanvas.width = Math.round(waveRect.width * dpr);
+        this.el.localWaveCanvas.height = Math.round(waveRect.height * dpr);
+        this.localWaveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      const remoteRect = this.el.remoteCanvas.getBoundingClientRect();
+      if (remoteRect.width > 0 && remoteRect.height > 0) {
+        this.el.remoteCanvas.width = Math.round(remoteRect.width * dpr);
+        this.el.remoteCanvas.height = Math.round(remoteRect.height * dpr);
+        this.remoteCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+
+    sampleAndStreamLocal(dt, nowMs) {
+      let micDb = 30;
+      const liveMicReady = this.hasLiveMic && this.micEnabled && this.analyser && this.timeData && this.freqData;
+
+      if (liveMicReady) {
+        this.analyser.getFloatTimeDomainData(this.timeData);
+        this.analyser.getFloatFrequencyData(this.freqData);
+
+        let sumSquares = 0;
+        for (let i = 0; i < this.timeData.length; i += 1) {
+          const sample = this.timeData[i];
+          sumSquares += sample * sample;
+        }
+        const rms = Math.sqrt(sumSquares / this.timeData.length);
+        const dbfs = 20 * Math.log10(Math.max(rms, 0.0008));
+        micDb = clamp(96 + dbfs * 1.15, 30, 116);
+      }
+
+      if (this.demoShoutActive) {
+        this.demoShoutLevel = Math.min(1, this.demoShoutLevel + dt * 4.5);
+      } else {
+        this.demoShoutLevel = Math.max(0, this.demoShoutLevel - dt * 5.0);
+      }
+
+      const boostDb = this.demoShoutLevel > 0
+        ? 45 + this.demoShoutLevel * (54 + Math.sin(this.elapsed * 19) * 5 + Math.random() * 6)
+        : 30;
+
+      const rawTarget = Math.max(micDb, boostDb);
+      this.localCurrentDb += (rawTarget - this.localCurrentDb) * Math.min(1, dt * 16);
+
+      if (this.phase === 'shouting' && nowMs - this.lastTelemetrySentAt >= 90) {
+        this.lastTelemetrySentAt = nowMs;
+
+        let metrics = {
+          clipRatio: 0,
+          subBassRatio: 0,
+          spikeSharpness: 0,
+          clarity: 0,
+          harmonicCount: 0,
+          competingPeaks: 0,
+        };
+
+        if (liveMicReady) {
+          const check = this.antiCheat.analyzeFrame(
+            this.timeData,
+            this.freqData,
+            this.audioContext.sampleRate,
+            this.localCurrentDb,
+            0.09,
+          );
+          if (check.metrics) metrics = check.metrics;
+        }
+
+        this.sendWs({
+          type: 'audio_telemetry',
+          currentDb: Number(this.localCurrentDb.toFixed(1)),
+          hasLiveMic: liveMicReady,
+          ...metrics,
+        });
+      }
+    }
+
+    loop(now) {
+      if (this.phase === 'idle') return;
+      const dt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
+      this.lastFrameTime = now;
+      this.elapsed += dt;
+
+      this.sampleAndStreamLocal(dt, now);
+      this.updateMeterUI();
+      this.renderLocalWave();
+      if (!this.hasRemoteVideoStream) {
+        this.renderRemoteCanvas();
+      }
+
+      this.rafId = window.requestAnimationFrame((t) => this.loop(t));
+    }
+
+    updateMeterUI() {
+      const localPct = clamp(((this.localCurrentDb - 30) / 85) * 100, 0, 100);
+      const remotePct = clamp(((this.remoteCurrentDb - 30) / 85) * 100, 0, 100);
+
+      this.el.localCurrentDb.textContent = `${this.localCurrentDb.toFixed(1)} dB`;
+      this.el.localPeakDb.textContent = `${this.localPeakDb.toFixed(1)} dB`;
+      this.el.localMeterFill.style.width = `${localPct.toFixed(1)}%`;
+
+      this.el.remoteCurrentDb.textContent = `${this.remoteCurrentDb.toFixed(1)} dB`;
+      this.el.remotePeakDb.textContent = `${this.remotePeakDb.toFixed(1)} dB`;
+      this.el.remoteMeterFill.style.width = `${remotePct.toFixed(1)}%`;
+
+      this.el.bannerLocalPeak.textContent = `${this.localPeakDb.toFixed(1)} dB`;
+      this.el.bannerRemotePeak.textContent = `${this.remotePeakDb.toFixed(1)} dB`;
+
+      const totalPeak = this.localPeakDb + this.remotePeakDb;
+      const tugPct = totalPeak > 1 ? clamp((this.localPeakDb / totalPeak) * 100, 12, 88) : 50;
+      this.el.tugLocalFill.style.width = `${tugPct.toFixed(1)}%`;
+
+      const localLeading = this.phase === 'shouting' && this.localPeakDb > this.remotePeakDb + 0.5;
+      const remoteLeading = this.phase === 'shouting' && this.remotePeakDb > this.localPeakDb + 0.5;
+      this.el.tileLocal.classList.toggle('is-leading', localLeading);
+      this.el.tileRemote.classList.toggle('is-leading', remoteLeading);
+    }
+
+    renderLocalWave() {
+      const ctx = this.localWaveCtx;
+      const rect = this.el.localWaveCanvas.getBoundingClientRect();
+      const w = rect.width || 300;
+      const h = rect.height || 36;
+      ctx.clearRect(0, 0, w, h);
+
+      const bars = 28;
+      const gap = 3;
+      const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
+      const energy = clamp((this.localCurrentDb - 30) / 80, 0.06, 1);
+
+      for (let i = 0; i < bars; i += 1) {
+        const wave = Math.abs(Math.sin(this.elapsed * 12 + i * 0.55));
+        const barH = Math.max(4, h * energy * (0.3 + 0.7 * wave));
+        const x = i * (barW + gap);
+        const y = (h - barH) * 0.5;
+
+        ctx.fillStyle = energy > 0.72 ? '#ff6b72' : energy > 0.42 ? '#ffd452' : '#38e8b0';
+        ctx.beginPath();
+        ctx.roundRect(x, y, barW, barH, 2);
+        ctx.fill();
+      }
+    }
+
+    renderRemoteCanvas() {
+      const ctx = this.remoteCtx;
+      const rect = this.el.remoteCanvas.getBoundingClientRect();
+      const w = rect.width || 480;
+      const h = rect.height || 360;
+      ctx.clearRect(0, 0, w, h);
+
+      const hue = this.opponent.hue || 195;
+      const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
+      bg.addColorStop(0, `hsla(${hue}, 55%, 24%, 1)`);
+      bg.addColorStop(1, '#090d18');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      if (this.phase === 'matching') {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.font = '600 15px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`Waiting for ₹${this.tier.amount} challenger...`, w * 0.5, h * 0.5);
+        return;
+      }
+
+      const cx = w * 0.5;
+      const cy = h * 0.44;
+      const energy = clamp((this.remoteCurrentDb - 32) / 76, 0, 1);
+      const bob = this.reducedMotion() ? 0 : Math.sin(this.elapsed * 4.5) * 4;
+
+      if (!this.reducedMotion() && energy > 0.15) {
+        for (let r = 0; r < 2; r += 1) {
+          const radius = 58 + r * 24 + energy * 34;
+          ctx.beginPath();
+          ctx.arc(cx, cy + bob, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = `hsla(${hue}, 85%, 65%, ${0.28 * energy})`;
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+      }
+
+      ctx.fillStyle = `hsla(${hue}, 40%, 16%, 0.95)`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 88 + bob * 0.5, 86, 54, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy + bob, 48, 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${hue}, 55%, 30%, 1)`;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = energy > 0.55 ? '#ffd452' : `hsla(${hue}, 80%, 66%, 0.85)`;
+      ctx.stroke();
+
+      ctx.fillStyle = '#0b0e17';
+      const mouthOpen = 4 + energy * 18;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 14 + bob, 13 + energy * 6, mouthOpen, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(cx - 15, cy - 8 + bob, 4.5, 0, Math.PI * 2);
+      ctx.arc(cx + 15, cy - 8 + bob, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    renderResultOverlay(summary) {
+      const margin = Math.abs(summary.localPeak - summary.remotePeak).toFixed(1);
+      const balance = summary.profile?.balance ?? 0;
+      const isFree = summary.tier.amount === 0;
+      const freeLeft = summary.profile?.freeGamesRemaining ?? 0;
+
+      if (summary.cheated) {
+        this.el.resultBadge.textContent = 'Server Anti-Cheat Disqualification';
+        this.el.resultTitle.textContent = 'Cheating Detected!';
+        this.el.resultSubtitle.textContent = summary.cheatReason || 'Only 1 genuine player voice is allowed.';
+        this.el.resultPayoutBox.textContent = isFree
+          ? `Disqualified · Free Games Left Today: ${freeLeft}/6`
+          : `Disqualified · Payout: ₹0 · Wallet: ₹${balance}`;
+      } else if (isFree) {
+        if (summary.outcome === 'win') {
+          this.el.resultBadge.textContent = 'Free Practice Win!';
+          this.el.resultTitle.textContent = 'You Shouted Loudest!';
+          this.el.resultSubtitle.textContent = `You beat ${summary.opponentName} by ${margin} dB in Free Play.`;
+        } else if (summary.outcome === 'loss') {
+          this.el.resultBadge.textContent = 'Free Practice Result';
+          this.el.resultTitle.textContent = `${summary.opponentName} Was Louder`;
+          this.el.resultSubtitle.textContent = `${summary.opponentName} edged ahead by ${margin} dB. Try another free game!`;
+        } else {
+          this.el.resultBadge.textContent = 'Photo Finish';
+          this.el.resultTitle.textContent = "It's a Decibel Tie!";
+          this.el.resultSubtitle.textContent = `Both players hit ${summary.localPeak.toFixed(1)} dB.`;
+        }
+        this.el.resultPayoutBox.textContent = `Free Play · ${freeLeft} / 6 Free Games Left Today`;
+      } else if (summary.opponentCheated) {
+        this.el.resultBadge.textContent = 'Opponent Disqualified';
+        this.el.resultTitle.textContent = 'You Win (2x Payout)!';
+        this.el.resultSubtitle.textContent = `${summary.opponentName} failed the single-voice anti-cheat check.`;
+        this.el.resultPayoutBox.textContent = `Won 2x (₹${summary.tier.prize}) · Wallet: ₹${balance}`;
+      } else if (summary.opponentForfeited) {
+        this.el.resultBadge.textContent = 'Opponent Left';
+        this.el.resultTitle.textContent = 'You Win by Forfeit!';
+        this.el.resultSubtitle.textContent = `${summary.opponentName} disconnected during the shout window.`;
+        this.el.resultPayoutBox.textContent = `Won 2x (₹${summary.tier.prize}) · Wallet: ₹${balance}`;
+      } else if (summary.outcome === 'win') {
+        this.el.resultBadge.textContent = '2x Pot Winner!';
+        this.el.resultTitle.textContent = 'You Shouted Loudest!';
+        this.el.resultSubtitle.textContent = `You beat ${summary.opponentName} by ${margin} dB in the ₹${summary.tier.amount} (${summary.tier.duration}s) duel.`;
+        this.el.resultPayoutBox.textContent = `Won 2x (₹${summary.tier.prize}) · Wallet: ₹${balance}`;
+      } else if (summary.outcome === 'loss') {
+        this.el.resultBadge.textContent = 'System Verdict';
+        this.el.resultTitle.textContent = `${summary.opponentName} Was Louder`;
+        this.el.resultSubtitle.textContent = `${summary.opponentName} edged ahead by ${margin} dB. Loser gets ₹0.`;
+        this.el.resultPayoutBox.textContent = `Payout: ₹0 · Wallet: ₹${balance}`;
+      } else {
+        this.el.resultBadge.textContent = 'Photo Finish';
+        this.el.resultTitle.textContent = "It's a Decibel Tie!";
+        this.el.resultSubtitle.textContent = `Both players hit ${summary.localPeak.toFixed(1)} dB. Your ₹${summary.tier.amount} entry was refunded.`;
+        this.el.resultPayoutBox.textContent = `Refunded ₹${summary.tier.amount} · Wallet: ₹${balance}`;
+      }
+
+      this.el.resultLocalPeak.textContent = `${summary.localPeak.toFixed(1)} dB`;
+      this.el.resultLocalAvg.textContent = `Avg: ${summary.localAvg.toFixed(1)} dB`;
+      this.el.resultRemoteWho.textContent = summary.opponentName;
+      this.el.resultRemotePeak.textContent = `${summary.remotePeak.toFixed(1)} dB`;
+      this.el.resultRemoteAvg.textContent = `Avg: ${summary.remoteAvg.toFixed(1)} dB`;
+    }
+
+    cleanupMatchResources() {
+      this.phase = 'idle';
+      this.setDemoShout(false);
+      this.closePeerConnection();
+
+      if (this.rafId !== null) {
+        window.cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+
+      if (this.mediaStream) {
+        this.mediaStream.getTracks().forEach((track) => track.stop());
+        this.mediaStream = null;
+      }
+
+      if (this.el.localVideo) {
+        this.el.localVideo.srcObject = null;
+      }
+
+      if (this.audioContext) {
+        this.audioContext.close().catch(() => {});
+        this.audioContext = null;
+        this.analyser = null;
+        this.timeData = null;
+        this.freqData = null;
+      }
+    }
+
+    cleanup() {
+      this.cleanupMatchResources();
+    }
+  }
+
+  window.DaobeeBattle = DaobeeBattle;
+})();

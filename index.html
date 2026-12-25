@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description"
+    content="Daobee — Live Random Video Shout Battle. Deposit ₹100+, pick ₹30 (7s), ₹50 (11s), or ₹100 (17s), and shout the loudest to win 2x.">
+  <meta name="theme-color" content="#0b0e17">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'; worker-src 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>Daobee — Live Shout Battle</title>
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 58,19 58,45 32,60 6,45 6,19' fill='%23131829' stroke='%23ffb800' stroke-width='4'/%3E%3Cellipse cx='32' cy='34' rx='14' ry='11' fill='%23ffb800'/%3E%3Cpath d='M24 26v16M32 23v22M40 26v16' stroke='%230b0e17' stroke-width='3.5' stroke-linecap='round'/%3E%3Cellipse cx='27' cy='21' rx='7' ry='5' transform='rotate(-22 27 21)' fill='%23ffd452' fill-opacity='0.85'/%3E%3Cellipse cx='37' cy='21' rx='7' ry='5' transform='rotate(22 37 21)' fill='%23ffd452' fill-opacity='0.85'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+
+<body>
+  <div class="ambient-backdrop" aria-hidden="true">
+    <div class="hex-grid"></div>
+    <div class="ambient-glow"></div>
+  </div>
+
+  <!-- VIEW 1: DAOBEE LANDING PAGE -->
+  <section id="view-landing" class="view view-landing" aria-labelledby="landing-heading">
+    <header class="topbar">
+      <div class="brand-mark">
+        <span class="brand-hex" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" fill="#182038" stroke="#ffb800" stroke-width="2.2" />
+            <ellipse cx="18" cy="19.5" rx="7.5" ry="5.5" fill="#ffb800" />
+            <path d="M14 15v9M18 14v11M22 15v9" stroke="#0b0e17" stroke-width="2" stroke-linecap="round" />
+            <ellipse cx="15" cy="12" rx="4" ry="2.6" transform="rotate(-24 15 12)" fill="#ffd452" fill-opacity="0.9" />
+            <ellipse cx="21" cy="12" rx="4" ry="2.6" transform="rotate(24 21 12)" fill="#ffd452" fill-opacity="0.9" />
+          </svg>
+        </span>
+        <span class="brand-name">Daobee</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="motion-toggle" class="btn-subtle">
+          <span class="motion-dot" aria-hidden="true"></span>
+          <span id="motion-toggle-label">Pause Motion</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="landing-main">
+      <div class="hero-card">
+        <div class="hero-visual" aria-hidden="true">
+          <div class="orbit-ring orbit-ring-outer"></div>
+          <div class="orbit-ring orbit-ring-inner"></div>
+          <div class="mascot-wrap">
+            <svg class="daobee-mascot" viewBox="0 0 220 220" width="210" height="210" fill="none">
+              <defs>
+                <radialGradient id="beeGlow" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#ffb800" stop-opacity="0.45" />
+                  <stop offset="100%" stop-color="#ffb800" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="bodyGrad" x1="60" y1="80" x2="160" y2="155" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#ffd452" />
+                  <stop offset="100%" stop-color="#f59e0b" />
+                </linearGradient>
+                <linearGradient id="wingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
+                  <stop offset="100%" stop-color="#93c5fd" stop-opacity="0.45" />
+                </linearGradient>
+              </defs>
+
+              <circle cx="110" cy="115" r="88" fill="url(#beeGlow)" />
+
+              <!-- Wings -->
+              <g class="mascot-wing mascot-wing-back">
+                <ellipse cx="92" cy="70" rx="24" ry="38" transform="rotate(-24 92 70)" fill="url(#wingGrad)"
+                  stroke="#e2e8f0" stroke-opacity="0.55" stroke-width="2" />
+              </g>
+              <g class="mascot-wing mascot-wing-front">
+                <ellipse cx="128" cy="70" rx="24" ry="38" transform="rotate(24 128 70)" fill="url(#wingGrad)"
+                  stroke="#ffffff" stroke-opacity="0.7" stroke-width="2" />
+              </g>
+
+              <!-- Stinger -->
+              <polygon points="55,118 39,122 55,127" fill="#ffd452" />
+
+              <!-- Bee Body -->
+              <ellipse cx="112" cy="122" rx="56" ry="40" fill="url(#bodyGrad)" stroke="#ffea9f" stroke-opacity="0.45"
+                stroke-width="2" />
+
+              <!-- Stripes -->
+              <path d="M84 89c-5 20-5 46 0 66" stroke="#111625" stroke-width="11" stroke-linecap="round" />
+              <path d="M108 83c-4 24-4 54 0 78" stroke="#111625" stroke-width="11" stroke-linecap="round" />
+              <path d="M132 88c-3 21-3 47 0 68" stroke="#111625" stroke-width="9" stroke-linecap="round" />
+
+              <!-- Visor / Eyes -->
+              <rect x="136" y="103" width="28" height="22" rx="11" fill="#0b0e17" />
+              <circle cx="146" cy="113" r="3.8" fill="#38e8b0" />
+              <circle cx="157" cy="113" r="3.8" fill="#38e8b0" />
+              <circle cx="147.2" cy="111.8" r="1.3" fill="#ffffff" />
+              <circle cx="158.2" cy="111.8" r="1.3" fill="#ffffff" />
+
+              <!-- Antennae -->
+              <path d="M148 92c5-12 13-16 20-16" stroke="#ffd452" stroke-width="3" stroke-linecap="round" />
+              <circle cx="170" cy="76" r="4" fill="#38e8b0" />
+              <path d="M137 91c2-11 8-17 14-19" stroke="#ffd452" stroke-width="3" stroke-linecap="round" />
+              <circle cx="153" cy="72" r="3.5" fill="#ffb800" />
+
+              <!-- Soundwave Sparkles -->
+              <circle cx="44" cy="74" r="4" fill="#ffd452" fill-opacity="0.85" />
+              <circle cx="182" cy="148" r="5" fill="#38e8b0" fill-opacity="0.8" />
+              <circle cx="176" cy="52" r="3" fill="#ffffff" fill-opacity="0.7" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="hero-copy">
+          <div class="pill-badge">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span>Live Video Call · Shout Battle</span>
+          </div>
+          <h1 id="landing-heading" tabindex="-1"><span class="text-gold">Daobee</span></h1>
+          <p class="hero-subtitle">
+            Play Loud And Win
+          </p>
+
+          <p id="landing-session-note" class="session-note" hidden></p>
+
+          <div class="hero-cta-row">
+            <button type="button" id="btn-enter-hive" class="btn-primary btn-lg">
+              <span>Enter the Hive</span>
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+                <path d="M4 10h12m0 0-4.5-4.5M16 10l-4.5 4.5" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+
+          <ul class="feature-strip" aria-label="Game highlights">
+            <li class="feature-item">
+              <span class="feature-icon" aria-hidden="true">💰</span>
+              <div>
+                <strong>2x Winner Payout</strong>
+                <span>Min ₹100 deposit · Min ₹240 withdraw</span>
+              </div>
+            </li>
+            <li class="feature-item">
+              <span class="feature-icon" aria-hidden="true">🛡️</span>
+              <div>
+                <strong>1-Player Anti-Cheat</strong>
+                <span>Blocks multi-voice &amp; mic tricks</span>
+              </div>
+            </li>
+            <li class="feature-item">
+              <span class="feature-icon" aria-hidden="true">🏅</span>
+              <div>
+                <strong>Win-Based Levels</strong>
+                <span>Upload photo &amp; rank up</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- VIEW 2: LOGIN & SIGN UP PAGE -->
+  <section id="view-auth" class="view view-auth" aria-labelledby="auth-heading" hidden>
+    <header class="topbar">
+      <button type="button" id="btn-back-landing" class="btn-subtle">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+          <path d="M16 10H4m0 0 4.5-4.5M4 10l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" />
+        </svg>
+        <span>Back to Daobee</span>
+      </button>
+
+      <div class="brand-mark">
+        <span class="brand-hex" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" fill="#182038" stroke="#ffb800" stroke-width="2.2" />
+            <ellipse cx="18" cy="19.5" rx="7.5" ry="5.5" fill="#ffb800" />
+            <path d="M14 15v9M18 14v11M22 15v9" stroke="#0b0e17" stroke-width="2" stroke-linecap="round" />
+            <ellipse cx="15" cy="12" rx="4" ry="2.6" transform="rotate(-24 15 12)" fill="#ffd452" fill-opacity="0.9" />
+            <ellipse cx="21" cy="12" rx="4" ry="2.6" transform="rotate(24 21 12)" fill="#ffd452" fill-opacity="0.9" />
+          </svg>
+        </span>
+        <span class="brand-name">Daobee</span>
+      </div>
+    </header>
+
+    <main class="auth-main">
+      <div class="auth-card">
+        <div class="auth-header">
+          <h1 id="auth-heading" tabindex="-1">Log in to Daobee</h1>
+          <p id="auth-subheading" class="auth-subheading">Signup if New User</p>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button type="button" role="tab" id="tab-login" class="auth-tab" aria-selected="true"
+            aria-controls="panel-login" tabindex="0">Log In</button>
+          <button type="button" role="tab" id="tab-signup" class="auth-tab" aria-selected="false"
+            aria-controls="panel-signup" tabindex="-1">Sign Up</button>
+        </div>
+
+        <!-- LOGIN PANEL -->
+        <div id="panel-login" class="auth-panel" role="tabpanel" aria-labelledby="tab-login">
+          <form id="login-form" class="auth-form" novalidate>
+            <div id="login-alert" class="form-alert" role="alert" hidden></div>
+
+            <div class="field">
+              <label for="login-email">Email Address</label>
+              <span id="login-email-hint" class="hint">Format: pilot@daobee.game</span>
+              <input type="email" id="login-email" name="email" autocomplete="username" spellcheck="false"
+                enterkeyhint="next" required aria-describedby="login-email-hint" data-error="login-email-error">
+              <div id="login-email-error" class="error-msg">
+                <span role="img" aria-label="Error">⚠</span> Enter an email address in the format you@example.com.
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="login-password">Password</label>
+                <button type="button" id="btn-forgot-password" class="link-btn">Forgot password?</button>
+              </div>
+              <div class="password-wrap">
+                <input type="password" id="login-password" name="password" autocomplete="current-password"
+                  enterkeyhint="done" required data-error="login-password-error">
+                <button type="button" class="toggle-password" data-target="login-password"
+                  aria-label="Show password">Show</button>
+              </div>
+              <div id="login-password-error" class="error-msg">
+                <span role="img" aria-label="Error">⚠</span> Enter your account password to log in.
+              </div>
+            </div>
+
+            <div id="forgot-password-note" class="info-note" hidden>
+              Your account is stored securely in the Daobee SQLite database. Create a new account anytime if you want a fresh player profile.
+            </div>
+
+            <div id="login-mfa-box" class="mfa-login-box" hidden>
+              <div class="field">
+                <label for="login-mfa-code">6-Digit Authenticator Code</label>
+                <span class="hint">Enter the TOTP code from your authenticator app</span>
+                <input type="text" id="login-mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">
+              </div>
+              <button type="button" id="btn-verify-mfa-login" class="btn-primary btn-full">Verify Code &amp; Log In</button>
+            </div>
+
+            <button type="submit" id="btn-login-submit" class="btn-primary btn-full">Log In &amp; Enter Rooms</button>
+          </form>
+        </div>
+
+        <!-- SIGN UP PANEL -->
+        <div id="panel-signup" class="auth-panel" role="tabpanel" aria-labelledby="tab-signup" hidden>
+          <form id="signup-form" class="auth-form" novalidate>
+            <div id="signup-alert" class="form-alert" role="alert" hidden></div>
+
+            <div class="field">
+              <label for="signup-name">Player Name</label>
+              <span id="signup-name-hint" class="hint">2–32 characters shown to your video call opponent</span>
+              <input type="text" id="signup-name" name="fullname" autocomplete="name" enterkeyhint="next" required
+                minlength="2" maxlength="32" aria-describedby="signup-name-hint" data-error="signup-name-error">
+              <div id="signup-name-error" class="error-msg">
+                <span role="img" aria-label="Error">⚠</span> Enter a player name (at least 2 characters).
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="signup-email">Email Address</label>
+              <span id="signup-email-hint" class="hint">Format: pilot@daobee.game</span>
+              <input type="email" id="signup-email" name="email" autocomplete="username" spellcheck="false"
+                enterkeyhint="next" required aria-describedby="signup-email-hint" data-error="signup-email-error">
+              <div id="signup-email-error" class="error-msg">
+                <span role="img" aria-label="Error">⚠</span> Enter an email address in the format you@example.com.
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="signup-password">New Password</label>
+              <ul id="signup-password-rules" class="rules-list">
+                <li>At least 8 characters</li>
+                <li>One uppercase &amp; one lowercase letter</li>
+                <li>One number &amp; one special character</li>
+              </ul>
+              <div class="password-wrap">
+                <input type="password" id="signup-password" name="new-password" autocomplete="new-password"
+                  enterkeyhint="done" required minlength="8" pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?=.*[\W_]).{8,}"
+                  aria-describedby="signup-password-rules" data-error="signup-password-error">
+                <button type="button" class="toggle-password" data-target="signup-password"
+                  aria-label="Show password">Show</button>
+              </div>
+              <div id="signup-password-error" class="error-msg">
+                <span role="img" aria-label="Error">⚠</span> Password doesn't meet all the requirements listed above.
+              </div>
+            </div>
+
+            <div class="consent-row">
+              <input type="checkbox" id="signup-age-consent" required>
+              <label for="signup-age-consent">
+                I confirm I am 18+ years old and agree to the
+                <button type="button" class="link-btn btn-open-legal">Terms, Privacy &amp; Fair Play Rules</button>.
+              </label>
+            </div>
+
+            <button type="submit" class="btn-primary btn-full">Create Account &amp; Enter Rooms</button>
+          </form>
+        </div>
+
+        <div class="auth-divider" aria-hidden="true"><span>or</span></div>
+
+        <div class="auth-footer">
+          <button type="button" id="btn-guest-play" class="btn-ghost btn-full">Continue as Guest</button>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- VIEW 3: THREE AMOUNT SECTIONS LOBBY (₹30 / ₹50 / ₹100) -->
+  <section id="view-lobby" class="view view-lobby" aria-labelledby="lobby-heading" hidden>
+    <header class="game-hud">
+      <div class="hud-left">
+        <div class="brand-mark brand-mark-compact">
+          <span class="brand-hex" aria-hidden="true">
+            <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
+              <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" fill="#182038" stroke="#ffb800" stroke-width="2.2" />
+              <ellipse cx="18" cy="19.5" rx="7.5" ry="5.5" fill="#ffb800" />
+              <path d="M14 15v9M18 14v11M22 15v9" stroke="#0b0e17" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </span>
+          <span class="brand-name">Daobee</span>
+        </div>
+
+        <button type="button" id="btn-open-profile" class="profile-pill-btn" aria-label="Open player profile and level">
+          <span class="avatar-thumb">
+            <img id="hud-avatar-img" alt="Player profile photo" hidden>
+            <span id="hud-avatar-emoji" aria-hidden="true">🐝</span>
+          </span>
+          <span id="lobby-player" class="profile-pill-name">Pilot</span>
+          <span id="hud-level-badge" class="level-pill">Lv. 1</span>
+        </button>
+      </div>
+
+      <div class="hud-stats">
+        <div class="stat-chip">
+          <span class="stat-label">Balance</span>
+          <strong id="lobby-balance" class="stat-value text-gold">₹0</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Wins</span>
+          <strong id="lobby-wins" class="stat-value text-emerald">0</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Peak</span>
+          <strong id="lobby-best-db" class="stat-value">0 dB</strong>
+        </div>
+      </div>
+
+      <div class="hud-controls">
+        <button type="button" id="btn-open-wallet" class="btn-primary btn-sm">Wallet · Deposit / Withdraw</button>
+        <button type="button" id="btn-lobby-signout" class="btn-subtle">Sign Out</button>
+      </div>
+    </header>
+
+    <main class="lobby-main">
+      <div class="lobby-header">
+        <div class="pill-badge">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span>Min Deposit ₹100 · Winner Takes 2x · Min Withdraw ₹240</span>
+        </div>
+        <h1 id="lobby-heading" tabindex="-1">Select Your <span class="text-gold">Shout Arena</span></h1>
+        <p class="lobby-subtitle">
+          Deposit funds to play. Pick ₹30, ₹50, or ₹100 to match on a live video call with a player in the same room.
+          Loudest single voice wins 2x money; loser gets ₹0!
+        </p>
+      </div>
+
+      <div id="lobby-alert" class="form-alert lobby-alert" role="alert" hidden>
+        <span id="lobby-alert-text"></span>
+        <button type="button" id="btn-alert-deposit" class="link-btn">Deposit Now (Min ₹100)</button>
+      </div>
+
+      <!-- FREE DAILY PLAY BANNER (6 GAMES / DAY) -->
+      <div class="free-play-banner">
+        <div class="free-play-info">
+          <div class="free-play-badges">
+            <span class="pill-badge free-badge">Free Play · 7 Seconds</span>
+            <span class="live-dot-badge"><span class="live-dot" aria-hidden="true"></span> <span id="count-tier-0">0 Live</span></span>
+          </div>
+          <strong id="lobby-free-remaining" class="free-play-title">6 / 6 Free Games Left Today</strong>
+          <span class="free-play-sub">Practice your shout battle for free — resets daily at midnight IST.</span>
+        </div>
+        <button type="button" id="btn-join-free" class="btn-ghost btn-join-tier" data-tier="0">
+          Play Free · 7s
+        </button>
+      </div>
+
+      <div class="tier-grid" role="list" aria-label="Rupee battle rooms">
+        <!-- ₹30 SECTION -->
+        <article class="tier-card" role="listitem">
+          <div class="tier-top">
+            <span class="tier-tag">Quick Roar</span>
+            <span class="live-dot-badge"><span class="live-dot" aria-hidden="true"></span> <span id="count-tier-30">0 Live</span></span>
+          </div>
+          <div class="tier-price">
+            <span class="currency">₹</span>30
+          </div>
+          <p class="tier-desc">Fast 7-second sprint duel! Out-shout your challenger to double your ₹30 entry.</p>
+          <dl class="tier-meta">
+            <div>
+              <dt>Shout Time</dt>
+              <dd class="text-gold">7 Seconds</dd>
+            </div>
+            <div>
+              <dt>Winner (2x)</dt>
+              <dd class="text-emerald">₹60</dd>
+            </div>
+          </dl>
+          <button type="button" class="btn-primary btn-full btn-join-tier" data-tier="30">
+            Join ₹30 Room · 7s
+          </button>
+        </article>
+
+        <!-- ₹50 SECTION -->
+        <article class="tier-card tier-card-featured" role="listitem">
+          <div class="tier-top">
+            <span class="tier-tag tier-tag-gold">Power Scream · Popular</span>
+            <span class="live-dot-badge"><span class="live-dot" aria-hidden="true"></span> <span id="count-tier-50">0 Live</span></span>
+          </div>
+          <div class="tier-price">
+            <span class="currency">₹</span>50
+          </div>
+          <p class="tier-desc">Balanced 11-second video call showdown. Win 2x (₹100) or walk away with ₹0.</p>
+          <dl class="tier-meta">
+            <div>
+              <dt>Shout Time</dt>
+              <dd class="text-gold">11 Seconds</dd>
+            </div>
+            <div>
+              <dt>Winner (2x)</dt>
+              <dd class="text-emerald">₹100</dd>
+            </div>
+          </dl>
+          <button type="button" class="btn-primary btn-full btn-join-tier" data-tier="50">
+            Join ₹50 Room · 11s
+          </button>
+        </article>
+
+        <!-- ₹100 SECTION -->
+        <article class="tier-card" role="listitem">
+          <div class="tier-top">
+            <span class="tier-tag">Mega Roar</span>
+            <span class="live-dot-badge"><span class="live-dot" aria-hidden="true"></span> <span id="count-tier-100">0 Live</span></span>
+          </div>
+          <div class="tier-price">
+            <span class="currency">₹</span>100
+          </div>
+          <p class="tier-desc">High-stakes 17-second roar! Single-voice anti-cheat guards the ₹200 2x prize.</p>
+          <dl class="tier-meta">
+            <div>
+              <dt>Shout Time</dt>
+              <dd class="text-gold">17 Seconds</dd>
+            </div>
+            <div>
+              <dt>Winner (2x)</dt>
+              <dd class="text-emerald">₹200</dd>
+            </div>
+          </dl>
+          <button type="button" class="btn-primary btn-full btn-join-tier" data-tier="100">
+            Join ₹100 Room · 17s
+          </button>
+        </article>
+      </div>
+
+      <ol class="how-it-works" aria-label="How the shout battle works">
+        <li><strong>1. Deposit &amp; Match</strong><span>Deposit min ₹100 in Wallet. Same-amount players (₹30/₹50/₹100) match 1v1.</span></li>
+        <li><strong>2. Single-Voice Shield</strong><span>Server anti-cheat blocks multi-voice overlap, mic tapping/blowing, and fake tones.</span></li>
+        <li><strong>3. Winner Takes 2x</strong><span>Loudest peak wins 2x money and levels up your profile; loser gets ₹0.</span></li>
+      </ol>
+      <p class="legal-footer-line">
+        Sandbox wallet mode active — real payment gateway will connect next.
+        <button type="button" class="link-btn btn-open-legal">Terms, Privacy &amp; Fair Play</button>
+      </p>
+    </main>
+  </section>
+
+  <!-- VIEW 4: LIVE RANDOM VIDEO CALL SHOUT BATTLE -->
+  <section id="view-battle" class="view view-battle" aria-labelledby="battle-heading" hidden>
+    <h1 id="battle-heading" class="visually-hidden" tabindex="-1">Daobee Live Video Shout Battle</h1>
+
+    <header class="game-hud battle-topbar">
+      <div class="hud-left">
+        <div class="brand-mark brand-mark-compact">
+          <span class="brand-hex" aria-hidden="true">
+            <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
+              <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" fill="#182038" stroke="#ffb800" stroke-width="2.2" />
+              <ellipse cx="18" cy="19.5" rx="7.5" ry="5.5" fill="#ffb800" />
+              <path d="M14 15v9M18 14v11M22 15v9" stroke="#0b0e17" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </span>
+          <span class="brand-name">Daobee</span>
+        </div>
+        <span id="battle-tier-badge" class="player-badge">₹50 Room · 11s</span>
+        <span id="battle-level-chip" class="level-pill">Lv. 1</span>
+      </div>
+
+      <div class="hud-stats">
+        <div class="stat-chip">
+          <span class="stat-label">2x Prize</span>
+          <strong id="battle-prize-badge" class="stat-value text-emerald">₹100</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Wallet</span>
+          <strong id="battle-balance" class="stat-value text-gold">₹0</strong>
+        </div>
+      </div>
+
+      <div class="hud-controls">
+        <button type="button" id="btn-battle-sound" class="btn-subtle">Sound On</button>
+        <button type="button" id="btn-leave-battle" class="btn-subtle">Leave Room</button>
+      </div>
+    </header>
+
+    <main class="battle-main">
+      <!-- Timer & Live Loudness Comparison Banner -->
+      <div class="battle-meter-banner">
+        <div class="duel-score-side">
+          <span class="duel-label">YOU (PEAK)</span>
+          <strong id="banner-local-peak" class="duel-db text-gold">0.0 dB</strong>
+        </div>
+
+        <div class="battle-timer-box">
+          <span id="battle-status" class="battle-status-pill">Connecting...</span>
+          <strong id="battle-timer" class="battle-timer-value">11.0s</strong>
+          <div class="tug-track" aria-hidden="true">
+            <div id="tug-local-fill" class="tug-local-fill"></div>
+          </div>
+        </div>
+
+        <div class="duel-score-side duel-score-right">
+          <span class="duel-label">OPPONENT (PEAK)</span>
+          <strong id="banner-remote-peak" class="duel-db text-emerald">0.0 dB</strong>
+        </div>
+      </div>
+
+      <!-- Split Video Call Stage -->
+      <div class="video-stage">
+        <div class="video-call-grid">
+          <!-- LOCAL PLAYER VIDEO TILE -->
+          <div id="tile-local" class="video-tile">
+            <video id="local-video" autoplay muted playsinline></video>
+            <div id="local-avatar-fallback" class="avatar-fallback">
+              <div class="avatar-circle">
+                <img id="local-fallback-img" alt="Your profile photo" hidden>
+                <span id="local-fallback-emoji" aria-hidden="true">🐝</span>
+              </div>
+              <span id="local-fallback-note">Camera off or unavailable</span>
+            </div>
+
+            <div class="tile-top-bar">
+              <span id="local-name" class="tile-name-pill">You</span>
+              <span id="local-mic-status" class="tile-status-pill">Mic Checking...</span>
+            </div>
+
+            <div class="tile-shield-row">
+              <span id="local-anticheat-status" class="anticheat-pill is-verified">Single-Voice Shield Ready</span>
+            </div>
+
+            <div class="tile-bottom-bar">
+              <canvas id="local-wave-canvas" class="wave-canvas" aria-hidden="true"></canvas>
+              <div class="db-readout-row">
+                <span>Live: <strong id="local-current-db">0.0 dB</strong></span>
+                <span>Peak: <strong id="local-peak-db" class="text-gold">0.0 dB</strong></span>
+              </div>
+              <div class="db-meter-track" aria-hidden="true">
+                <div id="local-meter-fill" class="db-meter-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RANDOM MATCHED OPPONENT VIDEO TILE -->
+          <div id="tile-remote" class="video-tile">
+            <video id="remote-video" autoplay playsinline hidden></video>
+            <canvas id="remote-video-canvas" class="remote-canvas"
+              aria-label="Matched opponent live video feed"></canvas>
+
+            <div class="tile-top-bar">
+              <span id="remote-name" class="tile-name-pill">Matching...</span>
+              <span id="remote-tier-tag" class="tile-status-pill tile-live-pill">LIVE • ₹50</span>
+            </div>
+
+            <div class="tile-bottom-bar">
+              <div class="db-readout-row">
+                <span>Live: <strong id="remote-current-db">0.0 dB</strong></span>
+                <span>Peak: <strong id="remote-peak-db" class="text-emerald">0.0 dB</strong></span>
+              </div>
+              <div class="db-meter-track" aria-hidden="true">
+                <div id="remote-meter-fill" class="db-meter-fill db-meter-remote"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- MATCHMAKING OVERLAY -->
+        <div id="overlay-matching" class="arena-overlay">
+          <div class="overlay-card">
+            <div class="radar-pulse" aria-hidden="true">
+              <span class="radar-ring"></span>
+              <span class="radar-core">📹</span>
+            </div>
+            <span id="matching-tier-pill" class="pill-badge">₹50 Room · 11s</span>
+            <h2>Finding Same-Tier Challenger</h2>
+            <p id="matching-status-text">Scanning for another ₹50 player ready for a live video shout duel...</p>
+            <div class="overlay-actions">
+              <button type="button" id="btn-match-ai" class="btn-primary">Match AI Challenger</button>
+              <button type="button" id="btn-cancel-match" class="btn-ghost">Cancel</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- COUNTDOWN OVERLAY -->
+        <div id="overlay-countdown" class="arena-overlay overlay-transparent" hidden>
+          <div class="countdown-card">
+            <span id="countdown-match-label" class="pill-badge">Video Call Connected</span>
+            <div id="countdown-number" class="countdown-number">3</div>
+            <p id="countdown-hint">1 player voice only — shout into your mic when GO appears!</p>
+          </div>
+        </div>
+
+        <!-- SYSTEM VERDICT RESULT OVERLAY -->
+        <div id="overlay-result" class="arena-overlay" hidden>
+          <div class="overlay-card result-card">
+            <span id="result-badge" class="pill-badge">System Verdict</span>
+            <h2 id="result-title">You Shouted Loudest!</h2>
+            <p id="result-subtitle">Peak loudness decided the winner.</p>
+
+            <div class="result-comparison">
+              <div class="result-col">
+                <span class="result-who">Your Peak</span>
+                <strong id="result-local-peak" class="text-gold">0.0 dB</strong>
+                <small id="result-local-avg">Avg: 0.0 dB</small>
+              </div>
+              <div class="result-vs" aria-hidden="true">VS</div>
+              <div class="result-col">
+                <span id="result-remote-who" class="result-who">Opponent</span>
+                <strong id="result-remote-peak" class="text-emerald">0.0 dB</strong>
+                <small id="result-remote-avg">Avg: 0.0 dB</small>
+              </div>
+            </div>
+
+            <div id="result-payout-box" class="result-payout-box">
+              Won 2x (₹100) · Wallet: ₹150
+            </div>
+
+            <div class="overlay-actions">
+              <button type="button" id="btn-rematch" class="btn-primary btn-lg">Rematch (₹50)</button>
+              <button type="button" id="btn-change-room" class="btn-ghost">Change Amount</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CALL & SHOUT CONTROLS -->
+      <div class="call-controls">
+        <button type="button" id="btn-toggle-cam" class="btn-subtle">Cam On</button>
+        <button type="button" id="btn-toggle-mic" class="btn-subtle">Mic On</button>
+        <button type="button" id="btn-demo-shout" class="btn-primary btn-shout-boost">
+          Hold / Space to Shout Boost
+        </button>
+      </div>
+    </main>
+  </section>
+
+  <!-- NATIVE MODAL: WALLET (DEPOSIT MIN ₹100 / WITHDRAW MIN ₹240 · 6% FEE · 24H PAYOUT) -->
+  <dialog id="dialog-wallet" class="modal-dialog" closedby="any" aria-labelledby="wallet-dialog-title">
+    <div class="modal-head">
+      <h1 id="wallet-dialog-title">Daobee Wallet</h1>
+      <form method="dialog">
+        <button type="submit" class="btn-subtle" aria-label="Close wallet dialog">Close</button>
+      </form>
+    </div>
+
+    <div class="wallet-balance-banner">
+      <div>
+        <span class="wallet-banner-label">Available Balance</span>
+        <strong id="wallet-modal-balance" class="wallet-banner-amount text-gold">₹0</strong>
+      </div>
+      <span class="wallet-limits-pill">Min Deposit ₹100 · Min Withdraw ₹240 (6% fee)</span>
+    </div>
+
+    <div class="auth-tabs wallet-tabs" role="tablist" aria-label="Wallet action">
+      <button type="button" role="tab" id="tab-deposit" class="auth-tab" aria-selected="true"
+        aria-controls="panel-deposit" tabindex="0">Deposit (Min ₹100)</button>
+      <button type="button" role="tab" id="tab-withdraw" class="auth-tab" aria-selected="false"
+        aria-controls="panel-withdraw" tabindex="-1">Withdraw (Min ₹240)</button>
+    </div>
+
+    <div id="wallet-feedback" class="wallet-feedback" role="status" hidden></div>
+
+    <!-- DEPOSIT PANEL -->
+    <div id="panel-deposit" role="tabpanel" aria-labelledby="tab-deposit">
+      <form id="deposit-form" class="auth-form" novalidate>
+        <div class="quick-amounts" aria-label="Quick deposit amounts">
+          <button type="button" class="btn-subtle quick-deposit-btn" data-amount="100">₹100</button>
+          <button type="button" class="btn-subtle quick-deposit-btn" data-amount="200">₹200</button>
+          <button type="button" class="btn-subtle quick-deposit-btn" data-amount="500">₹500</button>
+          <button type="button" class="btn-subtle quick-deposit-btn" data-amount="1000">₹1000</button>
+        </div>
+
+        <div class="field">
+          <label for="deposit-amount">Deposit Amount (₹)</label>
+          <span id="deposit-amount-hint" class="hint">Minimum deposit is ₹100 to unlock shout battles</span>
+          <input type="number" id="deposit-amount" name="depositAmount" min="100" step="1" value="100" required
+            aria-describedby="deposit-amount-hint" data-error="deposit-amount-error">
+          <div id="deposit-amount-error" class="error-msg">
+            <span role="img" aria-label="Error">⚠</span> Minimum deposit is ₹100.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="deposit-method">Payment Method</label>
+          <select id="deposit-method" name="depositMethod" class="select-input">
+            <option value="UPI">UPI (RuPayX Instant)</option>
+            <option value="Debit Card">Debit Card</option>
+            <option value="Net Banking">Net Banking</option>
+          </select>
+        </div>
+
+        <button type="submit" class="btn-primary btn-full">Deposit Money</button>
+      </form>
+
+      <div id="deposit-pending-box" class="info-note" hidden>
+        <p id="deposit-pending-text">Complete your payment on RuPayX, then verify below.</p>
+        <div class="overlay-actions">
+          <a id="deposit-payment-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary btn-sm">Open Payment Link</a>
+          <button type="button" id="btn-verify-deposit" class="btn-subtle">I've Paid — Verify</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- WITHDRAW PANEL -->
+    <div id="panel-withdraw" role="tabpanel" aria-labelledby="tab-withdraw" hidden>
+      <form id="withdraw-form" class="auth-form" novalidate>
+        <div class="field">
+          <label for="withdraw-amount">Withdraw Amount (₹)</label>
+          <span id="withdraw-amount-hint" class="hint">Minimum ₹240 · No maximum limit · 6% service charge · Credited in 24 hrs</span>
+          <input type="number" id="withdraw-amount" name="withdrawAmount" min="240" step="1" value="240"
+            required aria-describedby="withdraw-amount-hint" data-error="withdraw-amount-error">
+          <div id="withdraw-amount-error" class="error-msg">
+            <span role="img" aria-label="Error">⚠</span> Minimum withdrawal amount is ₹240.
+          </div>
+        </div>
+
+        <div id="withdraw-fee-summary" class="info-note">
+          Request: ₹240 · Service Charge (6%): ₹14 · You Receive: ₹226 (within 24 hrs)
+        </div>
+
+        <div class="field">
+          <label for="withdraw-upi">UPI ID</label>
+          <span id="withdraw-upi-hint" class="hint">Money will be sent to your bank/UPI within 24 hours after applying</span>
+          <input type="text" id="withdraw-upi" name="withdrawUpi" placeholder="pilot@upi" required
+            pattern="^[^@\s]+@[^@\s]+$" aria-describedby="withdraw-upi-hint" data-error="withdraw-upi-error">
+          <div id="withdraw-upi-error" class="error-msg">
+            <span role="img" aria-label="Error">⚠</span> Enter a valid UPI ID (example: pilot@upi).
+          </div>
+        </div>
+
+        <button type="submit" class="btn-primary btn-full">Request Withdrawal (24h)</button>
+      </form>
+    </div>
+
+    <div class="tx-section">
+      <h2>Recent Activity</h2>
+      <ul id="wallet-tx-list" class="tx-list"></ul>
+    </div>
+  </dialog>
+
+  <!-- NATIVE MODAL: PLAYER PROFILE, PHOTO & WIN-BASED LEVEL -->
+  <dialog id="dialog-profile" class="modal-dialog" closedby="any" aria-labelledby="profile-dialog-title">
+    <div class="modal-head">
+      <h1 id="profile-dialog-title">Player Profile</h1>
+      <form method="dialog">
+        <button type="submit" class="btn-subtle" aria-label="Close profile dialog">Close</button>
+      </form>
+    </div>
+
+    <div class="profile-hero">
+      <div class="profile-avatar-lg">
+        <img id="profile-avatar-img" alt="Uploaded player photo" hidden>
+        <span id="profile-avatar-emoji" aria-hidden="true">🐝</span>
+      </div>
+      <div class="profile-identity">
+        <strong id="profile-name" class="profile-name">Pilot</strong>
+        <span id="profile-email" class="profile-email">pilot@daobee.game</span>
+        <div class="profile-photo-actions">
+          <label for="profile-photo-input" class="btn-subtle upload-label">Upload Photo</label>
+          <input type="file" id="profile-photo-input" accept="image/*" class="visually-hidden">
+          <button type="button" id="btn-remove-photo" class="btn-subtle">Remove</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="profile-photo-error" class="form-alert" role="alert" hidden></div>
+
+    <div class="preset-avatars" aria-label="Preset avatar icons">
+      <span>Or pick an icon:</span>
+      <div class="preset-row">
+        <button type="button" class="preset-avatar-btn" data-emoji="🐝" aria-label="Bee avatar">🐝</button>
+        <button type="button" class="preset-avatar-btn" data-emoji="🦁" aria-label="Lion avatar">🦁</button>
+        <button type="button" class="preset-avatar-btn" data-emoji="🦊" aria-label="Fox avatar">🦊</button>
+        <button type="button" class="preset-avatar-btn" data-emoji="⚡" aria-label="Bolt avatar">⚡</button>
+        <button type="button" class="preset-avatar-btn" data-emoji="🔥" aria-label="Flame avatar">🔥</button>
+        <button type="button" class="preset-avatar-btn" data-emoji="👑" aria-label="Crown avatar">👑</button>
+      </div>
+    </div>
+
+    <div class="level-card">
+      <div class="level-card-top">
+        <span id="profile-level-pill" class="level-pill">Lv. 1</span>
+        <strong id="profile-level-title" class="text-gold">Rookie Bee</strong>
+      </div>
+      <div class="level-progress-track" aria-hidden="true">
+        <div id="profile-level-bar" class="level-progress-fill"></div>
+      </div>
+      <p id="profile-level-caption" class="level-caption">0 / 2 wins to reach Level 2</p>
+    </div>
+
+    <div class="profile-stats-grid">
+      <div class="profile-stat">
+        <span>Wins</span>
+        <strong id="profile-stat-wins" class="text-emerald">0</strong>
+      </div>
+      <div class="profile-stat">
+        <span>Losses</span>
+        <strong id="profile-stat-losses" class="text-danger">0</strong>
+      </div>
+      <div class="profile-stat">
+        <span>Best Peak</span>
+        <strong id="profile-stat-db" class="text-gold">0.0 dB</strong>
+      </div>
+      <div class="profile-stat">
+        <span>Balance</span>
+        <strong id="profile-stat-balance">₹0</strong>
+      </div>
+    </div>
+
+    <div class="mfa-section">
+      <div class="mfa-section-head">
+        <strong>Two-Factor Auth (MFA)</strong>
+        <span id="profile-mfa-badge" class="level-pill">Off</span>
+      </div>
+      <p id="profile-mfa-desc" class="hint">Protect your account with a 6-digit TOTP authenticator app.</p>
+      <div id="profile-mfa-feedback" class="wallet-feedback" role="status" hidden></div>
+
+      <div id="profile-mfa-setup-area" hidden>
+        <p class="hint">Add this secret key in Google Authenticator / Authy:</p>
+        <code id="profile-mfa-secret" class="mfa-secret-code"></code>
+        <div class="mfa-verify-row">
+          <input type="text" id="profile-mfa-code" inputmode="numeric" maxlength="6" placeholder="6-digit code" class="select-input">
+          <button type="button" id="btn-mfa-confirm" class="btn-primary btn-sm">Confirm</button>
+        </div>
+      </div>
+
+      <div class="mfa-actions">
+        <button type="button" id="btn-mfa-start" class="btn-subtle">Enable MFA</button>
+        <button type="button" id="btn-mfa-disable" class="btn-subtle" hidden>Disable MFA</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- NATIVE MODAL: TERMS, PRIVACY & FAIR PLAY -->
+  <dialog id="dialog-legal" class="modal-dialog" closedby="any" aria-labelledby="legal-dialog-title">
+    <div class="modal-head">
+      <h1 id="legal-dialog-title">Terms, Privacy &amp; Fair Play</h1>
+      <form method="dialog">
+        <button type="submit" class="btn-subtle" aria-label="Close legal dialog">Close</button>
+      </form>
+    </div>
+    <div class="legal-copy">
+      <h2>Eligibility (18+)</h2>
+      <p>You must be at least 18 years old and comply with your local laws regarding skill-based competitive games.</p>
+      <h2>Fair Play &amp; Single-Voice Policy</h2>
+      <p>Only one live human voice is allowed per player. Overlapping voices, mic tapping/blowing, or synthetic speaker playback will void peak readings and trigger disqualification (₹0 payout).</p>
+      <h2>Privacy &amp; Media</h2>
+      <p>Camera and microphone streams connect peer-to-peer via WebRTC during live matches and are never recorded or stored on Daobee servers. Uploaded profile avatars are stripped of metadata and re-encoded as small JPEGs.</p>
+      <h2>Wallet &amp; Withdrawal Policy</h2>
+      <p>Minimum deposit is ₹100. Minimum withdrawal is ₹240 with no maximum limit. A 6% service charge applies on withdrawals, and payouts are transferred to your bank/UPI within 24 hours after applying.</p>
+    </div>
+  </dialog>
+
+  <script src="js/store.js" defer></script>
+  <script src="js/validation.js" defer></script>
+  <script src="js/anticheat.js" defer></script>
+  <script src="js/battle.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+
+</html>

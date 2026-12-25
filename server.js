@@ -1,0 +1,914 @@
+'use strict';
+
+/**
+ * Daobee Full-Stack Hardened Server (Zero Third-Party Dependencies)
+ *  - REST API with HttpOnly SameSite=Strict JWT cookies + CSRF double-submit token
+ *  - scrypt password hashing + RFC-6238 TOTP MFA + server-side rate limiting
+ *  - SQLite persistence (node:sqlite) with atomic wallet & match settlement
+ *  - Real-time RFC-6455 WebSocket matchmaking + WebRTC video signaling + server anti-cheat
+ *  - Strict CSP, anti-clickjacking, nosniff, CORS allow-list, allow-listed static assets
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const { createDatabase, DAILY_FREE_GAMES } = require('./backend/db');
+const {
+  ALLOWED_EMOJI,
+  AUTH_COOKIE,
+  CSRF_COOKIE,
+  JWT_TTL_SECONDS,
+  MFA_TICKET_TTL_SECONDS,
+  loadOrCreateSecret,
+  hashPassword,
+  verifyPassword,
+  signJwt,
+  verifyJwt,
+  parseCookies,
+  isHttpsRequest,
+  buildCookie,
+  generateCsrfToken,
+  verifyCsrf,
+  generateBase32Secret,
+  buildOtpAuthUri,
+  verifyTotp,
+  RateLimiter,
+  sanitizeName,
+  normalizeEmail,
+  isValidEmail,
+  isStrongPassword,
+  decodeAndValidateJpegDataUrl,
+  hashIp,
+} = require('./backend/security');
+const {
+  MIN_DEPOSIT,
+  MAX_DEPOSIT,
+  MIN_WITHDRAW,
+  MAX_WITHDRAW,
+  WITHDRAW_FEE_PCT,
+  PAYOUT_WINDOW_HOURS,
+  isRuPayXConfigured,
+  generateOrderId,
+  createSandboxDeposit,
+  createWithdrawalRequest,
+  createRuPayXOrder,
+  checkRuPayXOrderStatus,
+} = require('./backend/payment_adapter');
+
+function loadDotEnv(filePath) {
+  if (!fs.existsSync(filePath)) return;
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (process.env[key] === undefined) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadDotEnv(path.join(__dirname, '.env'));
+const { attachWebSocketServer } = require('./backend/ws');
+const { createMatchmaker, TIERS } = require('./backend/matchmaker');
+
+const ROOT = __dirname;
+const PUBLIC_DIRS = ['css', 'js', 'assets'];
+const MAX_JSON_BODY = 256 * 1024; // 256 KB max JSON body (avatars are <= 120 KB)
+const UUID_JPG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+};
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' https://fonts.googleapis.com",
+  "font-src https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self' ws: wss:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "worker-src 'self'",
+  'upgrade-insecure-requests',
+].join('; ');
+
+function createAppServer(options = {}) {
+  const host = options.host || process.env.HOST || '127.0.0.1';
+  const port = Number(options.port ?? process.env.PORT ?? 4173);
+  const dataDir = options.dataDir || process.env.DATA_DIR || path.join(ROOT, 'data');
+
+  const allowedOrigins = new Set(
+    (options.allowedOrigins || process.env.ALLOWED_ORIGIN || `http://localhost:${port},http://127.0.0.1:${port}`)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+
+  let iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+  if (process.env.ICE_SERVERS_JSON) {
+    try {
+      const parsed = JSON.parse(process.env.ICE_SERVERS_JSON);
+      if (Array.isArray(parsed)) iceServers = parsed;
+    } catch {
+      // keep defaults
+    }
+  }
+
+  const secret = loadOrCreateSecret(dataDir);
+  const db = createDatabase(dataDir);
+  const limiter = new RateLimiter();
+  const matchmaker = createMatchmaker({
+    db,
+    options: {
+      countdownStepMs: options.countdownStepMs,
+      durationOverrideMs: options.durationOverrideMs,
+    },
+  });
+
+  function isOriginAllowed(origin, req) {
+    if (!origin) return true;
+    if (allowedOrigins.has(origin)) return true;
+    const reqHost = req?.headers?.host;
+    if (reqHost && (origin === `http://${reqHost}` || origin === `https://${reqHost}`)) {
+      return true;
+    }
+    return false;
+  }
+
+  function securityHeaders(req, extra = {}) {
+    const headers = {
+      'Content-Security-Policy': CSP,
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Permissions-Policy': 'camera=(self), microphone=(self), payment=(self), geolocation=(), usb=(), serial=()',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-DNS-Prefetch-Control': 'off',
+      'Cache-Control': 'no-store',
+      ...extra,
+    };
+    if (isHttpsRequest(req)) {
+      headers['Strict-Transport-Security'] = 'max-age=63072000; includeSubDomains';
+    }
+    const origin = req.headers.origin;
+    if (origin && isOriginAllowed(origin, req)) {
+      headers['Access-Control-Allow-Origin'] = origin;
+      headers['Access-Control-Allow-Credentials'] = 'true';
+      headers.Vary = 'Origin';
+    }
+    return headers;
+  }
+
+  function sendJson(req, res, status, payload, extraHeaders = {}) {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8');
+    res.writeHead(status, securityHeaders(req, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': body.length,
+      ...extraHeaders,
+    }));
+    res.end(req.method === 'HEAD' ? undefined : body);
+  }
+
+  function sendText(req, res, status, text, extraHeaders = {}) {
+    const body = Buffer.from(text, 'utf8');
+    res.writeHead(status, securityHeaders(req, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': body.length,
+      ...extraHeaders,
+    }));
+    res.end(req.method === 'HEAD' ? undefined : body);
+  }
+
+  function readRawBody(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      const chunks = [];
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > MAX_JSON_BODY) {
+          reject(Object.assign(new Error('Payload too large.'), { status: 413 }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on('error', () => reject(Object.assign(new Error('Request error.'), { status: 400 })));
+    });
+  }
+
+  async function readJsonBody(req) {
+    const text = await readRawBody(req);
+    if (!text) return {};
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      throw Object.assign(new Error('Invalid JSON payload.'), { status: 400 });
+    }
+  }
+
+  function getClientIp(req) {
+    return req.socket?.remoteAddress || 'unknown';
+  }
+
+  function getAuthUser(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies[AUTH_COOKIE];
+    if (!token) return null;
+    const payload = verifyJwt(token, secret, 'session');
+    if (!payload || !payload.sub) return null;
+    return db.getUserById(payload.sub);
+  }
+
+  function issueSessionCookies(req, userId) {
+    const secure = isHttpsRequest(req);
+    const jwt = signJwt({ sub: userId, purpose: 'session' }, secret, JWT_TTL_SECONDS);
+    const csrf = generateCsrfToken();
+    return [
+      buildCookie(AUTH_COOKIE, jwt, { httpOnly: true, sameSite: 'Strict', secure, maxAge: JWT_TTL_SECONDS }),
+      buildCookie(CSRF_COOKIE, csrf, { httpOnly: false, sameSite: 'Strict', secure, maxAge: JWT_TTL_SECONDS }),
+    ];
+  }
+
+  function clearSessionCookies(req) {
+    const secure = isHttpsRequest(req);
+    const freshCsrf = generateCsrfToken();
+    return [
+      buildCookie(AUTH_COOKIE, '', { httpOnly: true, sameSite: 'Strict', secure, maxAge: 0 }),
+      buildCookie(CSRF_COOKIE, freshCsrf, { httpOnly: false, sameSite: 'Strict', secure, maxAge: JWT_TTL_SECONDS }),
+    ];
+  }
+
+  function ensureCsrfCookieHeader(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[CSRF_COOKIE]) return null;
+    const secure = isHttpsRequest(req);
+    return buildCookie(CSRF_COOKIE, generateCsrfToken(), { httpOnly: false, sameSite: 'Strict', secure, maxAge: JWT_TTL_SECONDS });
+  }
+
+  function resolvePublicFile(urlPath) {
+    let pathname;
+    try {
+      pathname = decodeURIComponent(urlPath.split('?')[0].split('#')[0]);
+    } catch {
+      return null;
+    }
+    if (pathname.includes('\0') || pathname.includes('\\')) return null;
+    if (pathname === '/' || pathname === '/index.html') pathname = '/index.html';
+
+    const segments = pathname.split('/').filter(Boolean);
+    if (segments.some((s) => s === '..' || s.startsWith('.'))) return null;
+
+    const isIndex = pathname === '/index.html';
+    if (!isIndex && !PUBLIC_DIRS.includes(segments[0])) return null;
+
+    const ext = path.extname(pathname).toLowerCase();
+    if (!MIME[ext]) return null;
+
+    const full = path.join(ROOT, ...segments);
+    if (full !== ROOT && !full.startsWith(ROOT + path.sep)) return null;
+    return { full, ext };
+  }
+
+  async function handleApi(req, res, pathname) {
+    const method = req.method;
+    const ip = getClientIp(req);
+    const ipKey = hashIp(ip, secret);
+
+    // Strict Origin check on API requests
+    if (req.headers.origin && !isOriginAllowed(req.headers.origin, req)) {
+      sendJson(req, res, 403, { error: 'Origin not allowed.' });
+      return;
+    }
+
+    if (method === 'OPTIONS') {
+      if (req.headers.origin && isOriginAllowed(req.headers.origin, req)) {
+        res.writeHead(204, securityHeaders(req, {
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type, X-CSRF-Token',
+          'Access-Control-Max-Age': '600',
+        }));
+        res.end();
+      } else {
+        sendText(req, res, 403, 'Forbidden');
+      }
+      return;
+    }
+
+    // General API rate limit
+    const generalRl = limiter.check(`api:${ipKey}`, 180, 60 * 1000);
+    if (!generalRl.ok) {
+      sendJson(req, res, 429, { error: 'Too many requests. Please slow down.' }, { 'Retry-After': String(generalRl.retryAfterSec) });
+      return;
+    }
+
+    // GET /api/health
+    if (method === 'GET' && pathname === '/api/health') {
+      sendJson(req, res, 200, { ok: true, mode: 'full-stack-sandbox' });
+      return;
+    }
+
+    // GET /api/config
+    if (method === 'GET' && pathname === '/api/config') {
+      const csrfCookie = ensureCsrfCookieHeader(req);
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          minDeposit: MIN_DEPOSIT,
+          maxDeposit: MAX_DEPOSIT,
+          minWithdraw: MIN_WITHDRAW,
+          maxWithdraw: MAX_WITHDRAW,
+          withdrawFeePct: WITHDRAW_FEE_PCT,
+          payoutWindowHours: PAYOUT_WINDOW_HOURS,
+          dailyFreeGames: DAILY_FREE_GAMES,
+          tiers: TIERS,
+          iceServers,
+          paymentMode: isRuPayXConfigured() ? 'rupayx' : 'sandbox',
+        },
+        csrfCookie ? { 'Set-Cookie': csrfCookie } : {},
+      );
+      return;
+    }
+
+    // GET /api/wallet/return (RuPayX redirect callback after checkout)
+    if (method === 'GET' && pathname === '/api/wallet/return') {
+      const parsedUrl = new URL(req.url || '/', `http://localhost:${port}`);
+      const orderId = String(parsedUrl.searchParams.get('order_id') || '').trim();
+      if (orderId && isRuPayXConfigured()) {
+        const order = db.getPaymentOrder(orderId);
+        if (order && order.status === 'pending') {
+          const statusRes = await checkRuPayXOrderStatus({ orderId });
+          if (statusRes.ok && statusRes.paid) {
+            db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+            db.writeAudit(order.user_id, `rupayx_paid_${order.amount}`, ipKey);
+          }
+        }
+      }
+      res.writeHead(302, securityHeaders(req, { Location: '/#lobby' }));
+      res.end();
+      return;
+    }
+
+    // POST /api/wallet/webhook (server-to-server callback from RuPayX; exempt from browser CSRF)
+    if (method === 'POST' && pathname === '/api/wallet/webhook') {
+      const rawText = await readRawBody(req).catch(() => '');
+      let payload = {};
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        const params = new URLSearchParams(rawText);
+        params.forEach((v, k) => { payload[k] = v; });
+      }
+      const orderId = String(payload.order_id || payload.orderId || payload.result?.orderId || '').trim();
+      if (!orderId) {
+        sendJson(req, res, 400, { error: 'Missing order_id.' });
+        return;
+      }
+      const order = db.getPaymentOrder(orderId);
+      if (!order) {
+        sendJson(req, res, 404, { error: 'Unknown order_id.' });
+        return;
+      }
+      if (isRuPayXConfigured()) {
+        // Always verify server-to-server with RuPayX before crediting real money
+        const check = await checkRuPayXOrderStatus({ orderId });
+        if (check.ok && check.paid) {
+          db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+          db.writeAudit(order.user_id, `rupayx_webhook_paid_${order.amount}`, ipKey);
+        }
+      }
+      sendJson(req, res, 200, { ok: true });
+      return;
+    }
+
+    // GET /api/avatars/:filename (strict UUID.jpg allow-list)
+    if (method === 'GET' && pathname.startsWith('/api/avatars/')) {
+      const filename = pathname.slice('/api/avatars/'.length);
+      if (!UUID_JPG_RE.test(filename)) {
+        sendText(req, res, 404, 'Not Found');
+        return;
+      }
+      const full = path.join(db.avatarsDir, filename);
+      if (!full.startsWith(db.avatarsDir + path.sep)) {
+        sendText(req, res, 404, 'Not Found');
+        return;
+      }
+      fs.readFile(full, (err, data) => {
+        if (err) {
+          sendText(req, res, 404, 'Not Found');
+          return;
+        }
+        res.writeHead(200, securityHeaders(req, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': data.length,
+          'Cache-Control': 'private, max-age=3600',
+        }));
+        res.end(data);
+      });
+      return;
+    }
+
+    // GET /api/auth/me
+    if (method === 'GET' && pathname === '/api/auth/me') {
+      const user = getAuthUser(req);
+      const csrfCookie = ensureCsrfCookieHeader(req);
+      if (!user) {
+        sendJson(req, res, 200, { authenticated: false, user: null }, csrfCookie ? { 'Set-Cookie': csrfCookie } : {});
+        return;
+      }
+      sendJson(
+        req,
+        res,
+        200,
+        { authenticated: true, user: db.getUserProfile(user.id) },
+        csrfCookie ? { 'Set-Cookie': csrfCookie } : {},
+      );
+      return;
+    }
+
+    // Enforce CSRF token on all state-changing API requests
+    if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
+      if (!verifyCsrf(req)) {
+        sendJson(req, res, 403, { error: 'Invalid or missing CSRF token. Refresh the page and try again.' });
+        return;
+      }
+    }
+
+    let body = {};
+    if (method === 'POST' || method === 'PUT') {
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(req, res, err.status || 400, { error: err.message });
+        return;
+      }
+    }
+
+    // POST /api/auth/signup
+    if (method === 'POST' && pathname === '/api/auth/signup') {
+      const authRl = limiter.check(`signup:${ipKey}`, 20, 15 * 60 * 1000);
+      if (!authRl.ok) {
+        sendJson(req, res, 429, { error: 'Too many signup attempts. Please wait and try again.' }, { 'Retry-After': String(authRl.retryAfterSec) });
+        return;
+      }
+      const name = sanitizeName(body.name);
+      const email = normalizeEmail(body.email);
+      const password = String(body.password || '');
+      const ageConfirmed = Boolean(body.ageConfirmed);
+
+      if (!ageConfirmed) {
+        sendJson(req, res, 400, { error: 'You must confirm you are 18+ and accept the Fair Play terms.' });
+        return;
+      }
+      if (name.length < 2) {
+        sendJson(req, res, 400, { error: 'Please enter a player name (at least 2 characters).' });
+        return;
+      }
+      if (!isValidEmail(email)) {
+        sendJson(req, res, 400, { error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (!isStrongPassword(password)) {
+        sendJson(req, res, 400, { error: 'Password must be 8–128 chars with upper & lower case, a number, and a symbol.' });
+        return;
+      }
+      if (db.getUserByEmail(email)) {
+        sendJson(req, res, 409, { error: 'An account with this email already exists. Try logging in instead.' });
+        return;
+      }
+
+      const { salt, hash } = hashPassword(password);
+      const user = db.createUser({ name, email, passwordHash: hash, passwordSalt: salt, ageVerified: true });
+      db.writeAudit(user.id, 'signup', ipKey);
+
+      sendJson(
+        req,
+        res,
+        201,
+        { user: db.getUserProfile(user.id) },
+        { 'Set-Cookie': issueSessionCookies(req, user.id) },
+      );
+      return;
+    }
+
+    // POST /api/auth/login
+    if (method === 'POST' && pathname === '/api/auth/login') {
+      const authRl = limiter.check(`login_ip:${ipKey}`, 25, 15 * 60 * 1000);
+      if (!authRl.ok) {
+        sendJson(req, res, 429, { error: 'Too many login attempts. Please wait and try again.' }, { 'Retry-After': String(authRl.retryAfterSec) });
+        return;
+      }
+
+      const email = normalizeEmail(body.email);
+      const password = String(body.password || '').slice(0, 129);
+      const lockKey = `${ipKey}:${email}`;
+      const waitSec = limiter.getLoginLockSeconds(lockKey);
+      if (waitSec > 0) {
+        sendJson(req, res, 429, { error: `Too many failed attempts. Try again in ${waitSec}s.` }, { 'Retry-After': String(waitSec) });
+        return;
+      }
+
+      const user = db.getUserByEmail(email);
+      let ok = false;
+      if (user && !user.is_guest) {
+        ok = verifyPassword(password, user.password_salt, user.password_hash);
+      } else {
+        // Equalize timing to avoid revealing whether the email exists
+        hashPassword('dummy-timing-password');
+      }
+
+      if (!ok) {
+        limiter.recordLoginFailure(lockKey);
+        db.writeAudit(user?.id || null, 'login_failed', ipKey);
+        sendJson(req, res, 401, { error: 'Invalid email or password.' });
+        return;
+      }
+
+      limiter.clearLoginFailures(lockKey);
+
+      if (user.mfa_enabled && user.mfa_secret) {
+        const mfaTicket = signJwt({ sub: user.id, purpose: 'mfa' }, secret, MFA_TICKET_TTL_SECONDS);
+        sendJson(req, res, 200, { mfaRequired: true, mfaTicket });
+        return;
+      }
+
+      db.writeAudit(user.id, 'login_ok', ipKey);
+      sendJson(
+        req,
+        res,
+        200,
+        { mfaRequired: false, user: db.getUserProfile(user.id) },
+        { 'Set-Cookie': issueSessionCookies(req, user.id) },
+      );
+      return;
+    }
+
+    // POST /api/auth/mfa-verify
+    if (method === 'POST' && pathname === '/api/auth/mfa-verify') {
+      const mfaRl = limiter.check(`mfa:${ipKey}`, 15, 10 * 60 * 1000);
+      if (!mfaRl.ok) {
+        sendJson(req, res, 429, { error: 'Too many MFA attempts. Try again later.' }, { 'Retry-After': String(mfaRl.retryAfterSec) });
+        return;
+      }
+
+      const ticket = verifyJwt(body.mfaTicket, secret, 'mfa');
+      if (!ticket || !ticket.sub) {
+        sendJson(req, res, 401, { error: 'MFA session expired. Please log in again.' });
+        return;
+      }
+      const user = db.getUserById(ticket.sub);
+      if (!user || !user.mfa_enabled || !verifyTotp(user.mfa_secret, body.code)) {
+        sendJson(req, res, 401, { error: 'Invalid 6-digit authenticator code.' });
+        return;
+      }
+
+      db.writeAudit(user.id, 'login_mfa_ok', ipKey);
+      sendJson(
+        req,
+        res,
+        200,
+        { user: db.getUserProfile(user.id) },
+        { 'Set-Cookie': issueSessionCookies(req, user.id) },
+      );
+      return;
+    }
+
+    // POST /api/auth/guest
+    if (method === 'POST' && pathname === '/api/auth/guest') {
+      const guestRl = limiter.check(`guest:${ipKey}`, 20, 15 * 60 * 1000);
+      if (!guestRl.ok) {
+        sendJson(req, res, 429, { error: 'Too many guest sessions created. Try again later.' });
+        return;
+      }
+      const guest = db.createGuestUser();
+      db.writeAudit(guest.id, 'guest_login', ipKey);
+      sendJson(
+        req,
+        res,
+        201,
+        { user: db.getUserProfile(guest.id) },
+        { 'Set-Cookie': issueSessionCookies(req, guest.id) },
+      );
+      return;
+    }
+
+    // POST /api/auth/logout
+    if (method === 'POST' && pathname === '/api/auth/logout') {
+      sendJson(req, res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(req) });
+      return;
+    }
+
+    // --- Authenticated routes below (strict BOLA/IDOR owner scoping via JWT user.id) ---
+    const user = getAuthUser(req);
+    if (!user) {
+      sendJson(req, res, 401, { error: 'Authentication required. Please log in.' });
+      return;
+    }
+
+    // POST /api/mfa/setup
+    if (method === 'POST' && pathname === '/api/mfa/setup') {
+      if (user.is_guest) {
+        sendJson(req, res, 400, { error: 'Create a full account to enable Two-Factor Auth.' });
+        return;
+      }
+      const pendingSecret = generateBase32Secret();
+      db.setMfaPending(user.id, pendingSecret);
+      sendJson(req, res, 200, {
+        secret: pendingSecret,
+        otpauthUri: buildOtpAuthUri(user.email || user.name, pendingSecret),
+      });
+      return;
+    }
+
+    // POST /api/mfa/enable
+    if (method === 'POST' && pathname === '/api/mfa/enable') {
+      if (!user.mfa_pending_secret) {
+        sendJson(req, res, 400, { error: 'Start MFA setup first.' });
+        return;
+      }
+      if (!verifyTotp(user.mfa_pending_secret, body.code)) {
+        sendJson(req, res, 400, { error: 'Invalid 6-digit code. Check your authenticator app.' });
+        return;
+      }
+      db.enableMfa(user.id, user.mfa_pending_secret);
+      db.writeAudit(user.id, 'mfa_enabled', ipKey);
+      sendJson(req, res, 200, { user: db.getUserProfile(user.id) });
+      return;
+    }
+
+    // POST /api/mfa/disable
+    if (method === 'POST' && pathname === '/api/mfa/disable') {
+      if (!user.mfa_enabled) {
+        sendJson(req, res, 200, { user: db.getUserProfile(user.id) });
+        return;
+      }
+      if (!verifyTotp(user.mfa_secret, body.code)) {
+        sendJson(req, res, 400, { error: 'Invalid 6-digit authenticator code.' });
+        return;
+      }
+      db.disableMfa(user.id);
+      db.writeAudit(user.id, 'mfa_disabled', ipKey);
+      sendJson(req, res, 200, { user: db.getUserProfile(user.id) });
+      return;
+    }
+
+    // POST /api/profile/avatar
+    if (method === 'POST' && pathname === '/api/profile/avatar') {
+      const avatarEmoji = ALLOWED_EMOJI.includes(body.avatarEmoji) ? body.avatarEmoji : user.avatar_emoji;
+
+      if (body.removePhoto) {
+        if (user.avatar_file) {
+          fs.unlink(path.join(db.avatarsDir, user.avatar_file), () => {});
+        }
+        const profile = db.updateAvatar(user.id, { avatarFile: '', avatarEmoji });
+        sendJson(req, res, 200, { user: profile });
+        return;
+      }
+
+      if (body.avatarDataUrl) {
+        const jpegBuf = decodeAndValidateJpegDataUrl(body.avatarDataUrl);
+        if (!jpegBuf) {
+          sendJson(req, res, 400, { error: 'Avatar must be a valid JPEG image (max 120 KB).' });
+          return;
+        }
+        const filename = `${user.id}.jpg`;
+        fs.writeFileSync(path.join(db.avatarsDir, filename), jpegBuf);
+        const profile = db.updateAvatar(user.id, { avatarFile: filename, avatarEmoji });
+        sendJson(req, res, 200, { user: profile });
+        return;
+      }
+
+      const profile = db.updateAvatar(user.id, { avatarFile: user.avatar_file, avatarEmoji });
+      sendJson(req, res, 200, { user: profile });
+      return;
+    }
+
+    // POST /api/wallet/deposit (Live RuPayX when RUPAYX_API_TOKEN is set; else Sandbox)
+    if (method === 'POST' && pathname === '/api/wallet/deposit') {
+      const rl = limiter.check(`wallet:${user.id}`, 30, 60 * 1000);
+      if (!rl.ok) {
+        sendJson(req, res, 429, { error: 'Too many wallet requests. Please wait a moment.' });
+        return;
+      }
+
+      if (isRuPayXConfigured()) {
+        const orderId = generateOrderId();
+        const publicBase = String(process.env.PUBLIC_BASE_URL || `http://${req.headers.host || `localhost:${port}`}`).replace(/\/+$/, '');
+        const redirectUrl = `${publicBase}/api/wallet/return?order_id=${encodeURIComponent(orderId)}`;
+        const gwRes = await createRuPayXOrder({
+          amount: body.amount,
+          orderId,
+          redirectUrl,
+          customerMobile: String(body.mobile || '').trim(),
+          remark1: `Daobee ${user.name}`.slice(0, 80),
+        });
+        if (!gwRes.ok) {
+          sendJson(req, res, 400, { error: gwRes.error });
+          return;
+        }
+        db.createPaymentOrder({
+          orderId,
+          userId: user.id,
+          amount: gwRes.amount,
+          provider: 'rupayx',
+          paymentUrl: gwRes.paymentUrl,
+        });
+        db.writeAudit(user.id, `rupayx_order_${gwRes.amount}`, ipKey);
+        sendJson(req, res, 200, {
+          mode: 'rupayx',
+          orderId,
+          paymentUrl: gwRes.paymentUrl,
+          user: db.getUserProfile(user.id),
+        });
+        return;
+      }
+
+      const order = createSandboxDeposit({ amount: body.amount, method: body.method });
+      if (!order.ok) {
+        sendJson(req, res, 400, { error: order.error });
+        return;
+      }
+      const resDb = db.atomicDeposit({
+        userId: user.id,
+        amount: order.amount,
+        label: `Deposit via ${order.method} (Sandbox)`,
+        refId: order.refId,
+      });
+      if (!resDb.ok) {
+        sendJson(req, res, 400, { error: resDb.error });
+        return;
+      }
+      db.writeAudit(user.id, `deposit_${order.amount}`, ipKey);
+      sendJson(req, res, 200, { user: resDb.profile, mode: 'sandbox', refId: order.refId });
+      return;
+    }
+
+    // POST /api/wallet/verify-order (Checks RuPayX order status and credits idempotently)
+    if (method === 'POST' && pathname === '/api/wallet/verify-order') {
+      const orderId = String(body.orderId || '').trim();
+      const order = db.getPaymentOrder(orderId);
+      if (!order || order.user_id !== user.id) {
+        sendJson(req, res, 404, { error: 'Order not found.' });
+        return;
+      }
+      if (order.status === 'paid') {
+        sendJson(req, res, 200, { paid: true, user: db.getUserProfile(user.id) });
+        return;
+      }
+      const check = await checkRuPayXOrderStatus({ orderId });
+      if (!check.ok) {
+        sendJson(req, res, 502, { error: check.error || 'Could not verify payment status.' });
+        return;
+      }
+      if (!check.paid) {
+        sendJson(req, res, 200, { paid: false, status: check.rawStatus || 'PENDING', user: db.getUserProfile(user.id) });
+        return;
+      }
+      const credited = db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });
+      db.writeAudit(user.id, `rupayx_paid_${order.amount}`, ipKey);
+      sendJson(req, res, 200, { paid: true, user: credited.profile });
+      return;
+    }
+
+    // POST /api/wallet/withdraw (Min ₹140, unlimited max, 6% service charge, 24h payout)
+    if (method === 'POST' && pathname === '/api/wallet/withdraw') {
+      const rl = limiter.check(`wallet:${user.id}`, 30, 60 * 1000);
+      if (!rl.ok) {
+        sendJson(req, res, 429, { error: 'Too many wallet requests. Please wait a moment.' });
+        return;
+      }
+      const wd = createWithdrawalRequest({ amount: body.amount, upiId: body.upiId });
+      if (!wd.ok) {
+        sendJson(req, res, 400, { error: wd.error });
+        return;
+      }
+      const resDb = db.atomicRequestWithdrawal({
+        userId: user.id,
+        grossAmount: wd.grossAmount,
+        feeAmount: wd.feeAmount,
+        netAmount: wd.netAmount,
+        upiId: wd.upiId,
+        refId: wd.refId,
+      });
+      if (!resDb.ok) {
+        sendJson(req, res, 400, { error: resDb.error });
+        return;
+      }
+      db.writeAudit(user.id, `withdraw_req_${wd.grossAmount}`, ipKey);
+      sendJson(req, res, 200, {
+        user: resDb.profile,
+        mode: wd.mode,
+        withdrawal: {
+          id: resDb.withdrawalId,
+          grossAmount: wd.grossAmount,
+          feePct: wd.feePct,
+          feeAmount: wd.feeAmount,
+          netAmount: wd.netAmount,
+          upiId: wd.upiId,
+          eta: `${wd.payoutWindowHours} hours`,
+        },
+      });
+      return;
+    }
+
+    sendJson(req, res, 404, { error: 'API endpoint not found.' });
+  }
+
+  const server = http.createServer((req, res) => {
+    let pathname = '/';
+    try {
+      pathname = decodeURIComponent((req.url || '/').split('?')[0].split('#')[0]);
+    } catch {
+      sendText(req, res, 400, 'Bad Request');
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      handleApi(req, res, pathname).catch(() => {
+        sendJson(req, res, 500, { error: 'Internal server error.' });
+      });
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      sendText(req, res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
+      return;
+    }
+
+    const target = resolvePublicFile(req.url || '/');
+    if (!target) {
+      sendText(req, res, 404, 'Not Found');
+      return;
+    }
+
+    fs.readFile(target.full, (err, data) => {
+      if (err) {
+        sendText(req, res, 404, 'Not Found');
+        return;
+      }
+      const csrfCookie = target.ext === '.html' ? ensureCsrfCookieHeader(req) : null;
+      const extra = { 'Content-Type': MIME[target.ext] };
+      if (csrfCookie) extra['Set-Cookie'] = csrfCookie;
+      sendText(req, res, 200, data, extra);
+    });
+  });
+
+  const wsServer = attachWebSocketServer(server, {
+    path: '/ws',
+    authenticate: getAuthUser,
+    isOriginAllowed,
+    onConnection: (ws) => matchmaker.handleConnection(ws),
+  });
+
+  server.on('clientError', (_err, socket) => {
+    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+  });
+
+  function close() {
+    return new Promise((resolve) => {
+      wsServer.closeAll();
+      server.close(() => {
+        db.close();
+        resolve();
+      });
+    });
+  }
+
+  return { server, db, matchmaker, secret, host, port, close };
+}
+
+if (require.main === module) {
+  const app = createAppServer();
+  app.server.listen(app.port, app.host, () => {
+    process.stdout.write(`Daobee full-stack server running at http://${app.host === '127.0.0.1' ? 'localhost' : app.host}:${app.port}\n`);
+  });
+}
+
+module.exports = { createAppServer };

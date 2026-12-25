@@ -1,0 +1,14 @@
+{
+  "name": "daobee",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daobee live shout battle — full-stack Node.js server with SQLite, MFA, WebSocket matchmaking, WebRTC signaling, and server-side anti-cheat.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/e2e.test.js",
+    "check": "node --check server.js && node --check backend/db.js && node --check backend/security.js && node --check backend/payment_adapter.js && node --check backend/ws.js && node --check backend/matchmaker.js && node --check js/store.js && node --check js/validation.js && node --check js/anticheat.js && node --check js/battle.js && node --check js/app.js && node --check tests/e2e.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

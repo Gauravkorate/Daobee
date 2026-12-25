@@ -1,0 +1,232 @@
+'use strict';
+
+const crypto = require('crypto');
+const { isValidUpi } = require('./security');
+
+const MIN_DEPOSIT = 100;
+const MAX_DEPOSIT = 100000;
+const MIN_WITHDRAW = 240;
+const MAX_WITHDRAW = null; // No upper limit beyond available wallet balance
+const WITHDRAW_FEE_PCT = 6; // 6% platform service charge on withdrawals
+const PAYOUT_WINDOW_HOURS = 24;
+const ALLOWED_METHODS = ['UPI', 'Debit Card', 'Net Banking'];
+
+const ALLOWED_RUPAYX_HOSTS = new Set(['rupayex.net', 'www.rupayex.net']);
+
+function getRuPayXConfig() {
+  const token = String(process.env.RUPAYX_API_TOKEN || '').trim();
+  const baseUrl = String(process.env.RUPAYX_API_BASE_URL || 'https://rupayex.net/api').trim().replace(/\/+$/, '');
+  const statusPath = String(process.env.RUPAYX_STATUS_PATH || '/check-order-status').trim();
+  const webhookSecret = String(process.env.RUPAYX_WEBHOOK_SECRET || '').trim();
+  return { token, baseUrl, statusPath, webhookSecret };
+}
+
+function isRuPayXConfigured() {
+  const { token } = getRuPayXConfig();
+  return token.length > 0;
+}
+
+function assertAllowedRuPayXUrl(urlString) {
+  const parsed = new URL(urlString);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Payment gateway URL must use HTTPS.');
+  }
+  if (!ALLOWED_RUPAYX_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error('Disallowed payment gateway host.');
+  }
+  return parsed.toString();
+}
+
+function generateOrderId() {
+  return `DAOBEE_${Date.now().toString(36).toUpperCase()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+function calculateWithdrawal(amount) {
+  const grossAmount = Math.floor(Number(amount));
+  if (!Number.isSafeInteger(grossAmount) || grossAmount < MIN_WITHDRAW) {
+    return { ok: false, error: `Minimum withdrawal is ₹${MIN_WITHDRAW}.` };
+  }
+  const feeAmount = Math.round((grossAmount * WITHDRAW_FEE_PCT) / 100);
+  const netAmount = grossAmount - feeAmount;
+  return {
+    ok: true,
+    grossAmount,
+    feePct: WITHDRAW_FEE_PCT,
+    feeAmount,
+    netAmount,
+    payoutWindowHours: PAYOUT_WINDOW_HOURS,
+  };
+}
+
+function createSandboxDeposit({ amount, method = 'UPI' }) {
+  const cleanAmount = Math.floor(Number(amount));
+  if (!Number.isSafeInteger(cleanAmount) || cleanAmount < MIN_DEPOSIT) {
+    return { ok: false, error: `Minimum deposit is ₹${MIN_DEPOSIT}.` };
+  }
+  if (cleanAmount > MAX_DEPOSIT) {
+    return { ok: false, error: `Maximum deposit is ₹${MAX_DEPOSIT} per transaction.` };
+  }
+  const cleanMethod = ALLOWED_METHODS.includes(method) ? method : 'UPI';
+  const refId = `sbx_dep_${crypto.randomBytes(12).toString('hex')}`;
+  return {
+    ok: true,
+    mode: 'sandbox',
+    amount: cleanAmount,
+    method: cleanMethod,
+    refId,
+  };
+}
+
+function createWithdrawalRequest({ amount, upiId }) {
+  const calc = calculateWithdrawal(amount);
+  if (!calc.ok) return calc;
+
+  const cleanUpi = String(upiId || '').trim().slice(0, 64);
+  if (!isValidUpi(cleanUpi)) {
+    return { ok: false, error: 'Enter a valid UPI ID (e.g. name@upi) to withdraw.' };
+  }
+
+  const refId = `wd_${crypto.randomBytes(10).toString('hex')}`;
+  return {
+    ok: true,
+    mode: isRuPayXConfigured() ? 'rupayx_pending_24h' : 'sandbox_pending_24h',
+    ...calc,
+    upiId: cleanUpi,
+    refId,
+  };
+}
+
+async function createRuPayXOrder({ amount, orderId, redirectUrl, customerMobile = '', remark1 = 'Daobee Deposit' }) {
+  const cfg = getRuPayXConfig();
+  if (!cfg.token) {
+    return { ok: false, error: 'RuPayX API token is not configured in .env.' };
+  }
+
+  const cleanAmount = Math.floor(Number(amount));
+  if (!Number.isSafeInteger(cleanAmount) || cleanAmount < MIN_DEPOSIT || cleanAmount > MAX_DEPOSIT) {
+    return { ok: false, error: `Deposit amount must be between ₹${MIN_DEPOSIT} and ₹${MAX_DEPOSIT}.` };
+  }
+
+  const endpoint = assertAllowedRuPayXUrl(`${cfg.baseUrl}/create-order`);
+  const form = new URLSearchParams();
+  form.set('user_token', cfg.token);
+  form.set('amount', String(cleanAmount));
+  form.set('order_id', String(orderId));
+  form.set('redirect_url', String(redirectUrl));
+  if (customerMobile) form.set('customer_mobile', String(customerMobile).slice(0, 15));
+  if (remark1) form.set('remark1', String(remark1).slice(0, 80));
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'X-Api-Token': cfg.token,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    const paymentUrl = (
+      data?.result?.payment_url ||
+      data?.payment_url ||
+      data?.data?.payment_url ||
+      data?.url ||
+      ''
+    );
+
+    if (!res.ok || !paymentUrl || (data?.status === false)) {
+      return {
+        ok: false,
+        error: data?.message || data?.msg || `RuPayX order creation failed (HTTP ${res.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      mode: 'rupayx',
+      orderId,
+      amount: cleanAmount,
+      paymentUrl: String(paymentUrl),
+    };
+  } catch {
+    return { ok: false, error: 'Could not reach RuPayX payment gateway right now. Please try again.' };
+  }
+}
+
+async function checkRuPayXOrderStatus({ orderId }) {
+  const cfg = getRuPayXConfig();
+  if (!cfg.token) {
+    return { ok: false, paid: false, error: 'RuPayX API token is not configured.' };
+  }
+
+  const safePath = cfg.statusPath.startsWith('/') ? cfg.statusPath : `/${cfg.statusPath}`;
+  const endpoint = assertAllowedRuPayXUrl(`${cfg.baseUrl}${safePath}`);
+
+  const form = new URLSearchParams();
+  form.set('user_token', cfg.token);
+  form.set('order_id', String(orderId));
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'X-Api-Token': cfg.token,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    const rawStatus = String(
+      data?.result?.txnStatus ||
+      data?.result?.status ||
+      data?.data?.status ||
+      data?.status ||
+      '',
+    ).toUpperCase();
+
+    const paid = ['SUCCESS', 'COMPLETED', 'PAID', 'TRUE'].includes(rawStatus);
+    const amount = Number(data?.result?.amount || data?.data?.amount || data?.amount || 0);
+
+    return {
+      ok: res.ok,
+      paid,
+      rawStatus,
+      amount,
+    };
+  } catch {
+    return { ok: false, paid: false, error: 'Could not verify order status with RuPayX.' };
+  }
+}
+
+function verifyWebhookHmac(rawBody, signatureHeader, webhookSecret) {
+  if (!rawBody || !signatureHeader || !webhookSecret) return false;
+  const expected = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
+  const bufA = Buffer.from(String(signatureHeader).trim(), 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+module.exports = {
+  MIN_DEPOSIT,
+  MAX_DEPOSIT,
+  MIN_WITHDRAW,
+  MAX_WITHDRAW,
+  WITHDRAW_FEE_PCT,
+  PAYOUT_WINDOW_HOURS,
+  ALLOWED_METHODS,
+  isRuPayXConfigured,
+  generateOrderId,
+  calculateWithdrawal,
+  createSandboxDeposit,
+  createWithdrawalRequest,
+  createRuPayXOrder,
+  checkRuPayXOrderStatus,
+  verifyWebhookHmac,
+};
