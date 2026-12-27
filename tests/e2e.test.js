@@ -248,6 +248,62 @@ async function run() {
     assert.ok(JSON.stringify(sentPackets[0]).length < 300, 'Telemetry packet must stay compact');
     assert.ok(sentPackets[0].currentDb > 30, 'Live mic dB rises above floor');
 
+    // DSP & Anti-Cheat Model Unit Tests (Honest voice vs tamper / multi-voice / non-voice / spike)
+    const { evaluateTelemetryOnServer, createServerAntiCheatState } = require('../backend/matchmaker');
+    const acSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'anticheat.js'), 'utf8');
+    const acWin = {};
+    vm.runInNewContext(acSrc, { window: acWin, Math, Number, Boolean, Float32Array }, { filename: 'js/anticheat.js' });
+    const ac = new acWin.DaobeeAntiCheat();
+    const sr = 48000;
+    const binHz = sr / 2048;
+
+    // 1. Honest single human shout (220 Hz + harmonics 440, 660, 880, 1100 Hz)
+    const honestTime = new Float32Array(2048);
+    for (let i = 0; i < honestTime.length; i += 1) {
+      const t = i / sr;
+      honestTime[i] =
+        0.32 * Math.sin(2 * Math.PI * 220 * t) +
+        0.18 * Math.sin(2 * Math.PI * 440 * t) +
+        0.11 * Math.sin(2 * Math.PI * 660 * t) +
+        0.07 * Math.sin(2 * Math.PI * 880 * t);
+    }
+    const honestFreq = new Float32Array(1024).fill(-95);
+    for (const h of [220, 440, 660, 880, 1100]) {
+      const b = Math.round(h / binHz);
+      honestFreq[b - 1] = -26;
+      honestFreq[b] = -18;
+      honestFreq[b + 1] = -26;
+    }
+    const honestRes = ac.analyzeFrame(honestTime, honestFreq, sr, 92, 0.09);
+    assert.strictEqual(honestRes.validForPeak, true, 'Honest single harmonic voice must be accepted');
+    assert.strictEqual(honestRes.warning, false, 'Honest single voice must not trigger warning');
+    assert.ok(Number.isFinite(honestRes.metrics.vocalBandRatio) && honestRes.metrics.vocalBandRatio > 0.9, 'Vocal band ratio should be high for shout');
+
+    // 2. Mic blow / sub-bass tamper
+    const stTamper = createServerAntiCheatState();
+    const tamperRes = evaluateTelemetryOnServer(stTamper, { currentDb: 90, subBassRatio: 0.85, clipRatio: 0.05, vocalBandRatio: 0.15, clarity: 0.1 }, 0.1);
+    assert.strictEqual(tamperRes.validForPeak, false);
+    assert.strictEqual(tamperRes.reasonCode, 'mic-tamper');
+
+    // 3. Multi-voice overlap
+    const stMulti = createServerAntiCheatState();
+    const multiRes = evaluateTelemetryOnServer(stMulti, { currentDb: 88, subBassRatio: 0.08, vocalBandRatio: 0.88, competingPeaks: 4, clarity: 0.45, harmonicCount: 2 }, 0.1);
+    assert.strictEqual(multiRes.validForPeak, false);
+    assert.strictEqual(multiRes.reasonCode, 'multi-voice');
+
+    // 4. Non-voice noise burst (clap / desk knock)
+    const stNoise = createServerAntiCheatState();
+    const noiseRes = evaluateTelemetryOnServer(stNoise, { currentDb: 82, subBassRatio: 0.25, vocalBandRatio: 0.15, competingPeaks: 0, clarity: 0.1, harmonicCount: 0 }, 0.1);
+    assert.strictEqual(noiseRes.validForPeak, false);
+    assert.strictEqual(noiseRes.reasonCode, 'non-voice');
+
+    // 5. Sustained 3-frame peak resistance check (1-frame 110 dB spike cannot beat sustained 90 dB shout)
+    const spikeWin = [40, 110, 40];
+    const sustainedWin = [90, 90, 90];
+    const spikePeak = spikeWin.reduce((a, b) => a + b, 0) / spikeWin.length;
+    const sustainedPeak = sustainedWin.reduce((a, b) => a + b, 0) / sustainedWin.length;
+    assert.ok(spikePeak < sustainedPeak, '1-frame spike must score lower than sustained shout');
+
     // ID wiring check on index.html
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const htmlIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));

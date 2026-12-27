@@ -115,6 +115,9 @@
       this.localPeakDb = 0;
       this.remoteCurrentDb = 30;
       this.remotePeakDb = 0;
+      this.noiseFloorSamples = [];
+      this.noiseFloorDbfs = -62;
+      this.windowMaxDb = 30;
 
       this.remainingTime = 0;
       this.elapsed = 0;
@@ -277,6 +280,9 @@
       this.localPeakDb = 0;
       this.remoteCurrentDb = 30;
       this.remotePeakDb = 0;
+      this.noiseFloorSamples = [];
+      this.noiseFloorDbfs = -62;
+      this.windowMaxDb = 30;
       this.remainingTime = this.tier.duration;
       this.elapsed = 0;
       this.lastTelemetrySentAt = 0;
@@ -779,6 +785,7 @@
           }
           this.localPeakDb = 0;
           this.remotePeakDb = 0;
+          this.windowMaxDb = 30;
           this.lastTelemetrySentAt = 0;
           this.remainingTime = Number(msg.durationSec) || this.tier.duration;
           this.setOverlay('none');
@@ -912,8 +919,33 @@
           sumSquares += sample * sample;
         }
         const rms = Math.sqrt(sumSquares / this.timeData.length);
-        const dbfs = 20 * Math.log10(Math.max(rms, 0.0008));
-        micDb = clamp(100 + dbfs * 1.15, 30, 116);
+        const dbfs = 20 * Math.log10(Math.max(rms, 0.0005));
+
+        if (this.phase === 'countdown' && this.noiseFloorSamples.length < 40) {
+          this.noiseFloorSamples.push(dbfs);
+          const sorted = [...this.noiseFloorSamples].sort((a, b) => a - b);
+          const median = sorted[Math.floor(sorted.length / 2)];
+          this.noiseFloorDbfs = clamp(median, -68, -40);
+        }
+
+        // Vocal-band weighting (100-3400 Hz) so non-vocal rumble/hiss doesn't inflate dB
+        const sr = this.audioContext?.sampleRate || 48000;
+        const binHz = sr / (this.freqData.length * 2);
+        const vMin = Math.max(1, Math.floor(100 / binHz));
+        const vMax = Math.min(this.freqData.length - 1, Math.floor(3400 / binHz));
+        const hMax = Math.min(this.freqData.length - 1, Math.floor(8000 / binHz));
+        let vEnergy = 0;
+        let tEnergy = 0;
+        for (let b = 1; b <= hMax; b += 1) {
+          const e = Math.pow(10, clamp(this.freqData[b], -120, 0) / 10);
+          tEnergy += e;
+          if (b >= vMin && b <= vMax) vEnergy += e;
+        }
+        const vRatio = tEnergy > 1e-12 ? clamp(vEnergy / tEnergy, 0, 1) : 1;
+        const gatedDbfs = dbfs < this.noiseFloorDbfs + 5 ? this.noiseFloorDbfs : dbfs;
+        const weightedRaw = 100 + gatedDbfs * 1.15;
+        const weightFactor = 0.72 + 0.28 * vRatio;
+        micDb = dbfs < this.noiseFloorDbfs + 5 ? 30 : clamp(30 + (weightedRaw - 30) * weightFactor, 30, 116);
       }
 
       if (this.demoShoutActive) {
@@ -929,24 +961,32 @@
       const rawTarget = Math.max(micDb, boostDb);
       this.localCurrentDb += (rawTarget - this.localCurrentDb) * Math.min(1, dt * 16);
 
+      if (this.phase === 'shouting' && rawTarget > this.windowMaxDb) {
+        this.windowMaxDb = rawTarget;
+      }
+
       if (this.phase === 'shouting' && nowMs - this.lastTelemetrySentAt >= 90) {
         this.lastTelemetrySentAt = nowMs;
 
         let metrics = {
           clipRatio: 0,
           subBassRatio: 0,
+          vocalBandRatio: 1,
           spikeSharpness: 0,
           clarity: 0,
           harmonicCount: 0,
           competingPeaks: 0,
         };
 
+        const reportedDb = Math.max(this.localCurrentDb, this.windowMaxDb);
+        this.windowMaxDb = this.localCurrentDb;
+
         if (liveMicReady) {
           const check = this.antiCheat.analyzeFrame(
             this.timeData,
             this.freqData,
             this.audioContext.sampleRate,
-            this.localCurrentDb,
+            reportedDb,
             0.09,
           );
           if (check.metrics) metrics = check.metrics;
@@ -954,7 +994,7 @@
 
         this.sendWs({
           type: 'audio_telemetry',
-          currentDb: Number(this.localCurrentDb.toFixed(1)),
+          currentDb: Number(reportedDb.toFixed(1)),
           hasLiveMic: liveMicReady,
           ...metrics,
         });
@@ -1011,8 +1051,34 @@
       const bars = 28;
       const gap = 3;
       const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
-      const energy = clamp((this.localCurrentDb - 30) / 80, 0.06, 1);
+      const liveMicReady = Boolean(this.hasLiveMic && this.micEnabled && this.freqData && this.audioContext);
 
+      if (liveMicReady) {
+        const binHz = this.audioContext.sampleRate / (this.freqData.length * 2);
+        const startBin = Math.max(1, Math.floor(100 / binHz));
+        const endBin = Math.min(this.freqData.length - 1, Math.floor(3400 / binHz));
+        const span = Math.max(1, endBin - startBin);
+        for (let i = 0; i < bars; i += 1) {
+          const b0 = startBin + Math.floor((i / bars) * span);
+          const b1 = Math.max(b0 + 1, startBin + Math.floor(((i + 1) / bars) * span));
+          let maxBinDb = -100;
+          for (let b = b0; b < b1 && b < this.freqData.length; b += 1) {
+            const v = clamp(this.freqData[b], -100, 0);
+            if (v > maxBinDb) maxBinDb = v;
+          }
+          const barEnergy = clamp((maxBinDb + 88) / 68, 0.05, 1);
+          const barH = Math.max(4, h * barEnergy);
+          const x = i * (barW + gap);
+          const y = (h - barH) * 0.5;
+          ctx.fillStyle = barEnergy > 0.72 ? '#ff6b72' : barEnergy > 0.42 ? '#ffd452' : '#38e8b0';
+          ctx.beginPath();
+          ctx.roundRect(x, y, barW, barH, 2);
+          ctx.fill();
+        }
+        return;
+      }
+
+      const energy = clamp((this.localCurrentDb - 30) / 80, 0.06, 1);
       for (let i = 0; i < bars; i += 1) {
         const wave = Math.abs(Math.sin(this.elapsed * 12 + i * 0.55));
         const barH = Math.max(4, h * energy * (0.3 + 0.7 * wave));

@@ -55,6 +55,7 @@
           metrics: {
             clipRatio: 0,
             subBassRatio: 0,
+            vocalBandRatio: 0,
             spikeSharpness: 0,
             clarity: 0,
             harmonicCount: 0,
@@ -70,11 +71,16 @@
       }
       const clipRatio = clipCount / timeData.length;
 
-      // 2. Spectral band analysis (sub-bass wind/blow vs vocal range 100-1200 Hz)
+      // 2. Spectral band analysis:
+      //    - sub-bass rumble/wind (0-95 Hz)
+      //    - human vocal band (100-3400 Hz)
+      //    - high-frequency hiss/clicks (3400-8000 Hz)
       const binHz = sampleRate / (freqDbData.length * 2);
       const subMaxBin = Math.min(freqDbData.length - 1, Math.floor(95 / binHz));
       const voiceMinBin = Math.max(1, Math.floor(100 / binHz));
-      const voiceMaxBin = Math.min(freqDbData.length - 2, Math.floor(1200 / binHz));
+      const voiceMaxBin = Math.min(freqDbData.length - 2, Math.floor(3400 / binHz));
+      const highMaxBin = Math.min(freqDbData.length - 1, Math.floor(8000 / binHz));
+      const peakSearchMaxBin = Math.min(freqDbData.length - 2, Math.floor(2400 / binHz));
 
       let subEnergy = 0;
       for (let b = 1; b <= subMaxBin; b += 1) {
@@ -83,40 +89,47 @@
 
       let voiceEnergy = 0;
       let dominantBin = voiceMinBin;
-      let dominantDb = -140;
+      let dominantDb = -120;
 
       for (let b = voiceMinBin; b <= voiceMaxBin; b += 1) {
-        const db = freqDbData[b];
-        voiceEnergy += Math.pow(10, clamp(db, -120, 0) / 10);
-        if (db > dominantDb) {
+        const db = clamp(freqDbData[b], -120, 0);
+        voiceEnergy += Math.pow(10, db / 10);
+        if (b <= peakSearchMaxBin && db > dominantDb) {
           dominantDb = db;
           dominantBin = b;
         }
       }
 
+      let highEnergy = 0;
+      for (let b = voiceMaxBin + 1; b <= highMaxBin; b += 1) {
+        highEnergy += Math.pow(10, clamp(freqDbData[b], -120, 0) / 10);
+      }
+
       const totalLowMid = subEnergy + voiceEnergy + 1e-12;
+      const totalBand = subEnergy + voiceEnergy + highEnergy + 1e-12;
       const subBassRatio = subEnergy / totalLowMid;
+      const vocalBandRatio = voiceEnergy / totalBand;
 
       // 3. Synthetic / pure-tone playback check (unnaturally sharp single-bin spike)
-      const leftNeighbor = freqDbData[Math.max(voiceMinBin, dominantBin - 2)];
-      const rightNeighbor = freqDbData[Math.min(voiceMaxBin, dominantBin + 2)];
+      const leftNeighbor = clamp(freqDbData[Math.max(voiceMinBin, dominantBin - 2)], -120, 0);
+      const rightNeighbor = clamp(freqDbData[Math.min(peakSearchMaxBin, dominantBin + 2)], -120, 0);
       const neighborAvg = (leftNeighbor + rightNeighbor) * 0.5;
       const spikeSharpness = dominantDb - neighborAvg;
 
-      // 4. Autocorrelation pitch clarity across human vocal fundamentals (85 Hz - 650 Hz)
-      const clarity = computePitchClarity(timeData, sampleRate, 85, 650);
+      // 4. Autocorrelation pitch clarity across human vocal fundamentals (85 Hz - 750 Hz)
+      const clarity = computePitchClarity(timeData, sampleRate, 85, 750);
 
-      // 5. Collect strong spectral peaks, then find the single harmonic series
-      // (the dominant peak may be the 1st-4th harmonic of the true fundamental)
-      // that explains the most of them. Leftover peaks belong to other sources.
+      // 5. Collect strong spectral peaks across 100-2400 Hz, then find the single
+      // harmonic series (dominant peak may be the 1st-5th harmonic of true fundamental)
+      // that explains the most of them. Leftover peaks belong to other voices/sources.
       const dominantHz = dominantBin * binHz;
       const peaks = [];
-      for (let b = Math.max(voiceMinBin + 2, 2); b < voiceMaxBin - 1; b += 1) {
-        const db = freqDbData[b];
+      for (let b = Math.max(voiceMinBin + 2, 2); b < peakSearchMaxBin - 1; b += 1) {
+        const db = clamp(freqDbData[b], -120, 0);
         if (db < dominantDb - 10) continue;
         if (
-          db >= freqDbData[b - 1] && db >= freqDbData[b + 1] &&
-          db >= freqDbData[b - 2] && db >= freqDbData[b + 2]
+          db >= clamp(freqDbData[b - 1], -120, 0) && db >= clamp(freqDbData[b + 1], -120, 0) &&
+          db >= clamp(freqDbData[b - 2], -120, 0) && db >= clamp(freqDbData[b + 2], -120, 0)
         ) {
           peaks.push(b * binHz);
         }
@@ -125,12 +138,12 @@
       let harmonicCount = 0;
       let competingInharmonicPeaks = 0;
       let bestFit = -1;
-      for (let k = 1; k <= 4; k += 1) {
+      for (let k = 1; k <= 5; k += 1) {
         const f0 = dominantHz / k;
         if (f0 < 85) break;
         let fit = 0;
         for (const hz of peaks) {
-          if (Math.abs(hz - dominantHz) < 28 || isHarmonicOf(hz, f0, 0.06)) fit += 1;
+          if (Math.abs(hz - dominantHz) < 28 || isHarmonicOf(hz, f0, 0.065)) fit += 1;
         }
         if (fit > bestFit) {
           bestFit = fit;
@@ -152,9 +165,12 @@
       } else if (spikeSharpness > 32 && clarity > 0.96 && harmonicCount <= 1 && competingInharmonicPeaks === 0) {
         reasonCode = 'synthetic-audio';
         reasonText = 'Synthetic tone or speaker playback detected!';
-      } else if (competingInharmonicPeaks >= 3 && clarity < 0.75) {
+      } else if (competingInharmonicPeaks >= 3 && clarity < 0.72) {
         reasonCode = 'multi-voice';
         reasonText = 'Multiple voices detected — only 1 player allowed!';
+      } else if (currentDb >= 54 && vocalBandRatio < 0.38 && clarity < 0.25) {
+        reasonCode = 'non-voice';
+        reasonText = 'Non-voice noise detected — shout with your voice!';
       }
 
       if (reasonCode) {
@@ -184,6 +200,7 @@
         metrics: {
           clipRatio: Number(clipRatio.toFixed(4)),
           subBassRatio: Number(subBassRatio.toFixed(4)),
+          vocalBandRatio: Number(vocalBandRatio.toFixed(4)),
           spikeSharpness: Number(spikeSharpness.toFixed(2)),
           clarity: Number(clarity.toFixed(4)),
           harmonicCount,

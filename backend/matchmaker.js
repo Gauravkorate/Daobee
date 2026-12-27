@@ -55,6 +55,7 @@ function evaluateTelemetryOnServer(state, packet, dtSec) {
   const currentDb = clamp(Number(packet.currentDb) || 30, 20, 118);
   const clipRatio = clamp(Number(packet.clipRatio) || 0, 0, 1);
   const subBassRatio = clamp(Number(packet.subBassRatio) || 0, 0, 1);
+  const vocalBandRatio = packet.vocalBandRatio === undefined ? 1 : clamp(Number(packet.vocalBandRatio) || 0, 0, 1);
   const spikeSharpness = Number(packet.spikeSharpness) || 0;
   const clarity = clamp(Number(packet.clarity) || 0, 0, 1);
   const harmonicCount = Math.max(0, Math.floor(Number(packet.harmonicCount) || 0));
@@ -70,9 +71,12 @@ function evaluateTelemetryOnServer(state, packet, dtSec) {
     } else if (spikeSharpness > 32 && clarity > 0.96 && harmonicCount <= 1 && competingPeaks === 0) {
       reasonCode = 'synthetic-audio';
       reasonText = 'Synthetic tone or speaker playback detected!';
-    } else if (competingPeaks >= 3 && clarity < 0.75) {
+    } else if (competingPeaks >= 3 && clarity < 0.72) {
       reasonCode = 'multi-voice';
       reasonText = 'Multiple voices detected — only 1 player allowed!';
+    } else if (currentDb >= 54 && vocalBandRatio < 0.38 && clarity < 0.25) {
+      reasonCode = 'non-voice';
+      reasonText = 'Non-voice noise detected — shout with your voice!';
     }
   }
 
@@ -264,8 +268,8 @@ function createMatchmaker({ db, options = {} }) {
     match.phase = 'settled';
     clearMatchTimers(match);
 
-    const p1Peak = Number(match.p1.peakDb.toFixed(1));
-    const p2Peak = Number(match.p2.peakDb.toFixed(1));
+    const p1Peak = Number((match.p1.peakDb > 0 ? match.p1.peakDb : (match.p1.fallbackPeakDb || 0)).toFixed(1));
+    const p2Peak = Number((match.p2.peakDb > 0 ? match.p2.peakDb : (match.p2.fallbackPeakDb || 0)).toFixed(1));
     const p1Avg = Number((match.p1.samples > 0 ? match.p1.sumDb / match.p1.samples : 0).toFixed(1));
     const p2Avg = Number((match.p2.samples > 0 ? match.p2.sumDb / match.p2.samples : 0).toFixed(1));
 
@@ -415,6 +419,8 @@ function createMatchmaker({ db, options = {} }) {
         publicInfo: safePublicPlayer(deduct.profile),
         currentDb: 30,
         peakDb: 0,
+        fallbackPeakDb: 0,
+        recentValidDbs: [],
         sumDb: 0,
         samples: 0,
         antiCheat: createServerAntiCheatState(),
@@ -436,6 +442,8 @@ function createMatchmaker({ db, options = {} }) {
         },
         currentDb: 30,
         peakDb: 0,
+        fallbackPeakDb: 0,
+        recentValidDbs: [],
         sumDb: 0,
         samples: 0,
         elapsed: 0,
@@ -532,6 +540,8 @@ function createMatchmaker({ db, options = {} }) {
             publicInfo: safePublicPlayer(d1.profile),
             currentDb: 30,
             peakDb: 0,
+            fallbackPeakDb: 0,
+            recentValidDbs: [],
             sumDb: 0,
             samples: 0,
             antiCheat: createServerAntiCheatState(),
@@ -543,6 +553,8 @@ function createMatchmaker({ db, options = {} }) {
             publicInfo: safePublicPlayer(d2.profile),
             currentDb: 30,
             peakDb: 0,
+            fallbackPeakDb: 0,
+            recentValidDbs: [],
             sumDb: 0,
             samples: 0,
             antiCheat: createServerAntiCheatState(),
@@ -731,24 +743,34 @@ function createMatchmaker({ db, options = {} }) {
             }
 
             if (verdict.validForPeak) {
-              if (currentDb > me.peakDb) me.peakDb = currentDb;
+              if (!Array.isArray(me.recentValidDbs)) me.recentValidDbs = [];
+              me.recentValidDbs.push(currentDb);
+              if (me.recentValidDbs.length > 3) me.recentValidDbs.shift();
+              if (currentDb > (me.fallbackPeakDb || 0)) me.fallbackPeakDb = currentDb;
+              if (me.recentValidDbs.length >= 3) {
+                const sustainedAvg = (me.recentValidDbs[0] + me.recentValidDbs[1] + me.recentValidDbs[2]) / 3;
+                if (sustainedAvg > me.peakDb) me.peakDb = sustainedAvg;
+              }
               me.sumDb += currentDb;
               me.samples += 1;
+            } else {
+              me.recentValidDbs = [];
             }
 
+            const displayedPeak = me.peakDb > 0 ? me.peakDb : (me.fallbackPeakDb || 0);
             ws.send({
               type: 'server_integrity',
               integrityScore: verdict.integrityScore,
               warning: verdict.warning,
               reasonText: verdict.reasonText,
-              peakDb: Number(me.peakDb.toFixed(1)),
+              peakDb: Number(displayedPeak.toFixed(1)),
             });
 
             if (!active.match.isBot && peer?.ws) {
               peer.ws.send({
                 type: 'opponent_meter',
                 currentDb: Number(me.currentDb.toFixed(1)),
-                peakDb: Number(me.peakDb.toFixed(1)),
+                peakDb: Number(displayedPeak.toFixed(1)),
               });
             }
             break;
