@@ -72,10 +72,6 @@
   const btnLobbySignout = document.getElementById('btn-lobby-signout');
   const tierButtons = document.querySelectorAll('.btn-join-tier');
 
-  const countTier0 = document.getElementById('count-tier-0');
-  const countTier30 = document.getElementById('count-tier-30');
-  const countTier50 = document.getElementById('count-tier-50');
-  const countTier100 = document.getElementById('count-tier-100');
   const lobbyFreeRemaining = document.getElementById('lobby-free-remaining');
   const btnJoinFree = document.getElementById('btn-join-free');
 
@@ -183,13 +179,6 @@
       emojiEl.textContent = session.avatarEmoji || '🐝';
       emojiEl.hidden = false;
     }
-  }
-
-  function updateRoomCounts(counts = {}) {
-    if (countTier0) countTier0.textContent = `${counts[0] || 0} Live`;
-    if (countTier30) countTier30.textContent = `${counts[30] || 0} Live`;
-    if (countTier50) countTier50.textContent = `${counts[50] || 0} Live`;
-    if (countTier100) countTier100.textContent = `${counts[100] || 0} Live`;
   }
 
   function updateLandingSessionNote() {
@@ -327,7 +316,6 @@
   function ensureBattleInstance() {
     if (battleInstance) return battleInstance;
     battleInstance = new window.DaobeeBattle({
-      onRoomCounts: (counts) => updateRoomCounts(counts),
       onProfileUpdate: (profile) => {
         window.DaobeeStore.setSessionCache(profile);
         syncAllSessionViews();
