@@ -131,6 +131,7 @@ function createAppServer(options = {}) {
   let iceServers = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
   ];
   if (process.env.ICE_SERVERS_JSON) {
     try {

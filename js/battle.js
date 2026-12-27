@@ -86,6 +86,7 @@
 
       this.ws = null;
       this.peerConnection = null;
+      this.remoteStream = null;
       this.pendingIce = [];
       this.hasRemoteVideoStream = false;
       this.inPostMatchCall = false;
@@ -460,17 +461,22 @@
       }
     }
 
-    syncTrackToPeerConnection(track) {
+    async syncTrackToPeerConnection(track) {
       if (!this.peerConnection || !track || !this.mediaStream) return;
       try {
         const sender = this.peerConnection.getSenders().find((s) => s.track && s.track.kind === track.kind);
         if (sender) {
-          sender.replaceTrack(track).catch(() => {});
+          await sender.replaceTrack(track);
         } else {
           this.peerConnection.addTrack(track, this.mediaStream);
+          if (this.peerConnection.signalingState === 'stable') {
+            const offer = await this.peerConnection.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+            await this.peerConnection.setLocalDescription(offer);
+            this.sendWs({ type: 'webrtc_offer', payload: offer });
+          }
         }
       } catch {
-        // ignore
+        // ignore renegotiation error
       }
     }
 
@@ -483,6 +489,7 @@
         this.el.localVideo.srcObject = stream;
         this.el.localVideo.hidden = false;
         this.el.localFallback.hidden = true;
+        this.el.localVideo.play?.().catch(() => {});
       } else {
         this.el.localVideo.hidden = true;
         this.el.localFallback.hidden = false;
@@ -556,6 +563,7 @@
           this.el.localVideo.srcObject = this.mediaStream;
           this.el.localVideo.hidden = false;
           this.el.localFallback.hidden = true;
+          this.el.localVideo.play?.().catch(() => {});
           this.syncTrackToPeerConnection(videoTrack);
           this.setMediaPermissionNote('');
           this.syncMediaControlButtons();
@@ -619,9 +627,18 @@
     }
 
     /* ---------- WebRTC Face-to-Face Video Call ---------- */
-    createPeerConnection() {
+    createPeerConnection({ preservePendingIce = false } = {}) {
+      const savedIce = preservePendingIce ? [...this.pendingIce] : [];
+      const savedPostCall = this.inPostMatchCall;
       this.closePeerConnection();
-      const iceServers = window.DaobeeStore.getConfig().iceServers || [{ urls: 'stun:stun.l.google.com:19302' }];
+      this.pendingIce = savedIce;
+      this.inPostMatchCall = savedPostCall;
+
+      const iceServers = window.DaobeeStore.getConfig().iceServers || [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+      ];
       const pc = new RTCPeerConnection({ iceServers });
       this.peerConnection = pc;
 
@@ -638,22 +655,46 @@
       });
 
       pc.addEventListener('track', (event) => {
-        const [stream] = event.streams;
-        if (stream) {
-          this.el.remoteVideo.srcObject = stream;
-          this.el.remoteVideo.hidden = false;
-          this.el.remoteCanvas.hidden = true;
-          this.hasRemoteVideoStream = true;
+        let targetStream = event.streams && event.streams[0];
+        if (!targetStream) {
+          if (!this.remoteStream) this.remoteStream = new MediaStream();
+          if (!this.remoteStream.getTracks().some((t) => t.id === event.track.id)) {
+            this.remoteStream.addTrack(event.track);
+          }
+          targetStream = this.remoteStream;
+        } else {
+          this.remoteStream = targetStream;
+        }
+
+        if (this.el.remoteVideo) {
+          if (this.el.remoteVideo.srcObject !== targetStream) {
+            this.el.remoteVideo.srcObject = targetStream;
+          }
+          const hasVideo = event.track.kind === 'video' || targetStream.getVideoTracks().length > 0;
+          if (hasVideo) {
+            this.el.remoteVideo.hidden = false;
+            this.el.remoteCanvas.hidden = true;
+            this.hasRemoteVideoStream = true;
+          }
+          this.el.remoteVideo.play?.().catch(() => {});
         }
       });
 
       return pc;
     }
 
+    ensurePeerConnection() {
+      const state = this.peerConnection?.connectionState;
+      if (this.peerConnection && state !== 'closed' && state !== 'failed') {
+        return this.peerConnection;
+      }
+      return this.createPeerConnection({ preservePendingIce: true });
+    }
+
     async startWebRtcOffer() {
       if (typeof RTCPeerConnection === 'undefined') return;
       try {
-        const pc = this.createPeerConnection();
+        const pc = this.createPeerConnection({ preservePendingIce: true });
         const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
         await pc.setLocalDescription(offer);
         this.sendWs({ type: 'webrtc_offer', payload: offer });
@@ -665,7 +706,7 @@
     async handleWebRtcOffer(offer) {
       if (typeof RTCPeerConnection === 'undefined') return;
       try {
-        const pc = this.createPeerConnection();
+        const pc = this.ensurePeerConnection();
         await pc.setRemoteDescription(offer);
         await this.flushPendingIce(pc);
         const answer = await pc.createAnswer();
@@ -712,6 +753,7 @@
 
     closePeerConnection() {
       this.pendingIce = [];
+      this.remoteStream = null;
       this.hasRemoteVideoStream = false;
       this.inPostMatchCall = false;
       if (this.peerConnection) {
