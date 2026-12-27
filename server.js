@@ -607,25 +607,6 @@ function createAppServer(options = {}) {
       return;
     }
 
-    // POST /api/auth/guest
-    if (method === 'POST' && pathname === '/api/auth/guest') {
-      const guestRl = limiter.check(`guest:${ipKey}`, 20, 15 * 60 * 1000);
-      if (!guestRl.ok) {
-        sendJson(req, res, 429, { error: 'Too many guest sessions created. Try again later.' });
-        return;
-      }
-      const guest = await db.createGuestUser();
-      await db.writeAudit(guest.id, 'guest_login', ipKey);
-      sendJson(
-        req,
-        res,
-        201,
-        { user: await db.getUserProfile(guest.id) },
-        { 'Set-Cookie': issueSessionCookies(req, guest.id) },
-      );
-      return;
-    }
-
     // POST /api/auth/logout
     if (method === 'POST' && pathname === '/api/auth/logout') {
       sendJson(req, res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(req) });

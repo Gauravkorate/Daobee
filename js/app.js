@@ -55,7 +55,6 @@
   const signupAlert = document.getElementById('signup-alert');
   const btnForgotPassword = document.getElementById('btn-forgot-password');
   const forgotPasswordNote = document.getElementById('forgot-password-note');
-  const btnGuestPlay = document.getElementById('btn-guest-play');
 
   // Lobby & Profile HUD elements
   const btnOpenProfile = document.getElementById('btn-open-profile');
@@ -642,19 +641,6 @@
       showAlert(signupAlert, err.message || 'Unable to create account. Please try again.');
     } finally {
       setButtonBusy(submitBtn, false);
-    }
-  });
-
-  btnGuestPlay.addEventListener('click', async () => {
-    clearAlert(loginAlert);
-    setButtonBusy(btnGuestPlay, true, 'Entering Hive...');
-    try {
-      await window.DaobeeStore.loginAsGuest();
-      navigateTo('lobby');
-    } catch (err) {
-      showAlert(loginAlert, err.message || 'Could not start guest session.');
-    } finally {
-      setButtonBusy(btnGuestPlay, false);
     }
   });
 

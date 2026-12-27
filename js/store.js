@@ -166,14 +166,6 @@
     return setSessionCache(res.data.user);
   }
 
-  async function loginAsGuest() {
-    const res = await apiFetch('/api/auth/guest', { method: 'POST', body: {} });
-    if (!res.ok) {
-      throw new Error(res.data?.error || 'Could not start guest session.');
-    }
-    return setSessionCache(res.data.user);
-  }
-
   async function signOut() {
     await apiFetch('/api/auth/logout', { method: 'POST', body: {} });
     setSessionCache(null);
@@ -272,7 +264,6 @@
     signUp,
     logIn,
     verifyMfaLogin,
-    loginAsGuest,
     signOut,
     setupMfa,
     enableMfa,
