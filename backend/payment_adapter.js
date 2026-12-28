@@ -16,7 +16,9 @@ const ALLOWED_RUPAYX_HOSTS = new Set(['rupayex.net', 'www.rupayex.net']);
 function getRuPayXConfig() {
   const token = String(process.env.RUPAYX_API_TOKEN || '').trim();
   const baseUrl = String(process.env.RUPAYX_API_BASE_URL || 'https://rupayex.net/api').trim().replace(/\/+$/, '');
-  const statusPath = String(process.env.RUPAYX_STATUS_PATH || '/check-order-status').trim();
+  let statusPath = String(process.env.RUPAYX_STATUS_PATH || '/order-status').trim();
+  // Auto-normalize legacy placeholder path so existing Render env configs work immediately
+  if (!statusPath || statusPath === '/check-order-status') statusPath = '/order-status';
   const webhookSecret = String(process.env.RUPAYX_WEBHOOK_SECRET || '').trim();
   return { token, baseUrl, statusPath, webhookSecret };
 }
@@ -163,34 +165,37 @@ async function checkRuPayXOrderStatus({ orderId }) {
   }
 
   const safePath = cfg.statusPath.startsWith('/') ? cfg.statusPath : `/${cfg.statusPath}`;
-  const endpoint = assertAllowedRuPayXUrl(`${cfg.baseUrl}${safePath}`);
-
-  const form = new URLSearchParams();
-  form.set('user_token', cfg.token);
-  form.set('order_id', String(orderId));
+  const endpoint = assertAllowedRuPayXUrl(
+    `${cfg.baseUrl}${safePath}?order_id=${encodeURIComponent(String(orderId))}`,
+  );
 
   try {
     const res = await fetch(endpoint, {
-      method: 'POST',
+      method: 'GET',
       headers: {
         'X-Api-Token': cfg.token,
-        'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json',
       },
-      body: form.toString(),
       signal: AbortSignal.timeout(12000),
     });
 
     const data = await res.json().catch(() => ({}));
+    if (data?.order_id && String(data.order_id) !== String(orderId)) {
+      return { ok: false, paid: false, rawStatus: 'ORDER_MISMATCH', amount: 0, error: 'Order ID mismatch from gateway.' };
+    }
+
     const rawStatus = String(
+      data?.payment_status ||
+      data?.result?.payment_status ||
       data?.result?.txnStatus ||
       data?.result?.status ||
+      data?.data?.payment_status ||
       data?.data?.status ||
       '',
     ).toUpperCase();
 
-    const paid = ['SUCCESS', 'COMPLETED', 'PAID'].includes(rawStatus);
-    const amount = Number(data?.result?.amount || data?.data?.amount || data?.amount || 0);
+    const paid = ['SUCCESS', 'COMPLETED', 'PAID', 'SETTLED'].includes(rawStatus);
+    const amount = Number(data?.amount || data?.result?.amount || data?.data?.amount || 0);
 
     return {
       ok: res.ok,

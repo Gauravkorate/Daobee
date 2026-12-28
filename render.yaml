@@ -21,6 +21,6 @@ services:
       - key: RUPAYX_API_BASE_URL
         value: https://rupayex.net/api
       - key: RUPAYX_STATUS_PATH
-        value: /check-order-status
+        value: /order-status
       - key: RUPAYX_API_TOKEN
         sync: false
