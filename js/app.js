@@ -373,7 +373,8 @@
     switchWalletTab(mode);
     renderWalletModal();
     walletDialog.showModal();
-    if (window.DaobeeStore.getConfig().paymentMode === 'rupayx') {
+    const pm = window.DaobeeStore.getConfig().paymentMode;
+    if (pm === 'upi_gateway' || pm === 'rupayx') {
       window.DaobeeStore.syncPendingDeposits().then((res) => {
         if (res.ok && res.creditedCount > 0) {
           stopDepositPolling();
@@ -780,14 +781,15 @@
       return;
     }
 
-    if (res.mode === 'rupayx' && res.paymentUrl) {
+    if ((res.mode === 'upi_gateway' || res.mode === 'rupayx') && res.paymentUrl) {
+      const gwLabel = res.mode === 'upi_gateway' ? 'UPI Gateway' : 'RuPayX';
       pendingOrderId = res.orderId;
       depositPaymentLink.href = res.paymentUrl;
-      depositPendingText.textContent = `Order ${res.orderId} created for ₹${Math.floor(amount)}. Complete payment on RuPayX — your wallet auto-updates once confirmed (or tap Verify).`;
+      depositPendingText.textContent = `Order ${res.orderId} created for ₹${Math.floor(amount)}. Complete payment on ${gwLabel} — your wallet auto-updates once confirmed (or tap Verify).`;
       depositPendingBox.hidden = false;
       startDepositPolling();
       window.open(res.paymentUrl, '_blank', 'noopener,noreferrer');
-      showInlineFeedback(walletFeedback, 'RuPayX payment link ready! Complete payment to auto-credit your wallet.', true);
+      showInlineFeedback(walletFeedback, `${gwLabel} payment link ready! Complete payment to auto-credit your wallet.`, true);
       return;
     }
 

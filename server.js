@@ -49,12 +49,18 @@ const {
   MAX_WITHDRAW,
   WITHDRAW_FEE_PCT,
   PAYOUT_WINDOW_HOURS,
+  isUpiGatewayConfigured,
   isRuPayXConfigured,
+  getActivePaymentMode,
+  getUpiGatewayConfig,
   generateOrderId,
   createSandboxDeposit,
   createWithdrawalRequest,
+  createUpiGatewayOrder,
+  checkUpiGatewayOrderStatus,
   createRuPayXOrder,
   checkRuPayXOrderStatus,
+  verifyWebhookHmac,
 } = require('./backend/payment_adapter');
 
 function loadDotEnv(filePath) {
@@ -366,11 +372,18 @@ function createAppServer(options = {}) {
     // GET /api/health
     if (method === 'GET' && pathname === '/api/health') {
       await db.ready;
-      sendJson(req, res, 200, { ok: true, db: db.mode, paymentMode: isRuPayXConfigured() ? 'rupayx' : 'sandbox' });
+      sendJson(req, res, 200, { ok: true, db: db.mode, paymentMode: getActivePaymentMode() });
       return;
     }
 
     await db.ready;
+
+    const checkProviderOrderStatus = (order) => {
+      if (order?.provider === 'upi_gateway' || isUpiGatewayConfigured()) {
+        return checkUpiGatewayOrderStatus({ orderId: order.order_id });
+      }
+      return checkRuPayXOrderStatus({ orderId: order.order_id });
+    };
 
     // GET /api/config
     if (method === 'GET' && pathname === '/api/config') {
@@ -390,25 +403,25 @@ function createAppServer(options = {}) {
           dailyFreeGames: DAILY_FREE_GAMES,
           tiers: TIERS,
           iceServers,
-          paymentMode: isRuPayXConfigured() ? 'rupayx' : 'sandbox',
+          paymentMode: getActivePaymentMode(),
         },
         csrfCookie ? { 'Set-Cookie': csrfCookie } : {},
       );
       return;
     }
 
-    // GET /api/wallet/return (RuPayX redirect callback after checkout)
+    // GET /api/wallet/return (hosted gateway redirect callback after checkout)
     if (method === 'GET' && pathname === '/api/wallet/return') {
       const parsedUrl = new URL(req.url || '/', `http://localhost:${port}`);
-      const orderId = String(parsedUrl.searchParams.get('order_id') || '').trim();
-      if (orderId && isRuPayXConfigured()) {
+      const orderId = String(parsedUrl.searchParams.get('order_id') || parsedUrl.searchParams.get('client_order_id') || '').trim();
+      if (orderId && (isUpiGatewayConfigured() || isRuPayXConfigured())) {
         const order = await db.getPaymentOrder(orderId);
         if (order && order.status === 'pending') {
-          const statusRes = await checkRuPayXOrderStatus({ orderId });
+          const statusRes = await checkProviderOrderStatus(order);
           const amountMatches = statusRes.amount <= 0 || Math.floor(statusRes.amount) === order.amount;
           if (statusRes.ok && statusRes.paid && amountMatches) {
             await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
-            await db.writeAudit(order.user_id, `rupayx_paid_${order.amount}`, ipKey);
+            await db.writeAudit(order.user_id, `${order.provider}_paid_${order.amount}`, ipKey);
           }
         }
       }
@@ -417,7 +430,7 @@ function createAppServer(options = {}) {
       return;
     }
 
-    // POST /api/wallet/webhook (server-to-server callback from RuPayX; exempt from browser CSRF)
+    // POST /api/wallet/webhook (server-to-server callback from UPI Gateway or RuPayX; exempt from browser CSRF)
     if (method === 'POST' && pathname === '/api/wallet/webhook') {
       const rawText = await readRawBody(req).catch(() => '');
       let payload = {};
@@ -428,6 +441,8 @@ function createAppServer(options = {}) {
         params.forEach((v, k) => { payload[k] = v; });
       }
       const orderId = String(
+        payload.data?.client_order_id ||
+        payload.client_order_id ||
         payload.order_id ||
         payload.orderId ||
         payload.data?.order_id ||
@@ -447,13 +462,21 @@ function createAppServer(options = {}) {
         sendJson(req, res, 404, { error: 'Unknown order_id.' });
         return;
       }
-      if (isRuPayXConfigured()) {
-        // Always verify server-to-server with RuPayX before crediting real money
-        const check = await checkRuPayXOrderStatus({ orderId });
+      if (order.provider === 'upi_gateway') {
+        const sig = req.headers['x-signature'];
+        const { apiSecret } = getUpiGatewayConfig();
+        if (sig && apiSecret && !verifyWebhookHmac(rawText, sig, apiSecret)) {
+          sendJson(req, res, 401, { error: 'Invalid webhook signature.' });
+          return;
+        }
+      }
+      if (isUpiGatewayConfigured() || isRuPayXConfigured()) {
+        // Always verify server-to-server with the gateway before crediting real money
+        const check = await checkProviderOrderStatus(order);
         const amountMatches = check.amount <= 0 || Math.floor(check.amount) === order.amount;
         if (check.ok && check.paid && amountMatches) {
           await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
-          await db.writeAudit(order.user_id, `rupayx_webhook_paid_${order.amount}`, ipKey);
+          await db.writeAudit(order.user_id, `${order.provider}_webhook_paid_${order.amount}`, ipKey);
         }
       }
       sendJson(req, res, 200, { ok: true });
@@ -737,11 +760,49 @@ function createAppServer(options = {}) {
       return;
     }
 
-    // POST /api/wallet/deposit (Live RuPayX when RUPAYX_API_TOKEN is set; else Sandbox)
+    // POST /api/wallet/deposit (Self-hosted UPI Gateway > RuPayX > Sandbox)
     if (method === 'POST' && pathname === '/api/wallet/deposit') {
       const rl = limiter.check(`wallet:${user.id}`, 30, 60 * 1000);
       if (!rl.ok) {
         sendJson(req, res, 429, { error: 'Too many wallet requests. Please wait a moment.' });
+        return;
+      }
+
+      if (isUpiGatewayConfigured()) {
+        const orderId = generateOrderId();
+        const publicBase = String(
+          process.env.PUBLIC_BASE_URL ||
+          (req.headers.host ? `${isHttpsRequest(req) ? 'https' : 'http'}://${req.headers.host}` : '') ||
+          process.env.RENDER_EXTERNAL_URL ||
+          `http://localhost:${port}`,
+        ).replace(/\/+$/, '');
+        const redirectUrl = `${publicBase}/api/wallet/return?order_id=${encodeURIComponent(orderId)}`;
+        const gwRes = await createUpiGatewayOrder({
+          amount: body.amount,
+          orderId,
+          redirectUrl,
+          customerName: user.name,
+          customerEmail: user.email || '',
+          note: `Daobee ${user.name}`.slice(0, 50),
+        });
+        if (!gwRes.ok) {
+          sendJson(req, res, 400, { error: gwRes.error });
+          return;
+        }
+        await db.createPaymentOrder({
+          orderId,
+          userId: user.id,
+          amount: gwRes.amount,
+          provider: 'upi_gateway',
+          paymentUrl: gwRes.paymentUrl,
+        });
+        await db.writeAudit(user.id, `upigw_order_${gwRes.amount}`, ipKey);
+        sendJson(req, res, 200, {
+          mode: 'upi_gateway',
+          orderId,
+          paymentUrl: gwRes.paymentUrl,
+          user: await db.getUserProfile(user.id),
+        });
         return;
       }
 
@@ -814,7 +875,7 @@ function createAppServer(options = {}) {
         sendJson(req, res, 200, { paid: true, user: await db.getUserProfile(user.id) });
         return;
       }
-      const check = await checkRuPayXOrderStatus({ orderId });
+      const check = await checkProviderOrderStatus(order);
       if (!check.ok) {
         sendJson(req, res, 502, { error: check.error || 'Could not verify payment status.' });
         return;
@@ -824,17 +885,17 @@ function createAppServer(options = {}) {
         return;
       }
       if (check.amount > 0 && Math.floor(check.amount) !== order.amount) {
-        await db.writeAudit(user.id, `rupayx_amount_mismatch_${order.amount}`, ipKey);
+        await db.writeAudit(user.id, `${order.provider}_amount_mismatch_${order.amount}`, ipKey);
         sendJson(req, res, 400, { error: 'Payment amount mismatch detected. Contact support.' });
         return;
       }
       const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });
-      await db.writeAudit(user.id, `rupayx_paid_${order.amount}`, ipKey);
+      await db.writeAudit(user.id, `${order.provider}_paid_${order.amount}`, ipKey);
       sendJson(req, res, 200, { paid: true, user: credited.profile });
       return;
     }
 
-    // POST /api/wallet/sync-pending (Reconciles up to 5 recent pending RuPayX orders for the user)
+    // POST /api/wallet/sync-pending (Reconciles up to 5 recent pending orders for the user)
     if (method === 'POST' && pathname === '/api/wallet/sync-pending') {
       const rl = limiter.check(`wallet:${user.id}`, 30, 60 * 1000);
       if (!rl.ok) {
@@ -844,9 +905,9 @@ function createAppServer(options = {}) {
       const pending = await db.getPendingPaymentOrders(user.id, 5);
       let creditedCount = 0;
       let creditedAmount = 0;
-      if (isRuPayXConfigured() && pending.length > 0) {
+      if ((isUpiGatewayConfigured() || isRuPayXConfigured()) && pending.length > 0) {
         for (const order of pending) {
-          const check = await checkRuPayXOrderStatus({ orderId: order.order_id });
+          const check = await checkProviderOrderStatus(order);
           const amountMatches = check.amount <= 0 || Math.floor(check.amount) === order.amount;
           if (check.ok && check.paid && amountMatches) {
             const resCredit = await db.markOrderPaidAndCreditAtomic({
@@ -857,7 +918,7 @@ function createAppServer(options = {}) {
             if (resCredit.ok && !resCredit.idempotent) {
               creditedCount += 1;
               creditedAmount += order.amount;
-              await db.writeAudit(user.id, `rupayx_sync_paid_${order.amount}`, ipKey);
+              await db.writeAudit(user.id, `${order.provider}_sync_paid_${order.amount}`, ipKey);
             }
           }
         }

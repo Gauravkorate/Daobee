@@ -23,9 +23,39 @@ function getRuPayXConfig() {
   return { token, baseUrl, statusPath, webhookSecret };
 }
 
+function getUpiGatewayConfig() {
+  const baseUrl = String(process.env.UPI_GATEWAY_BASE_URL || '').trim().replace(/\/+$/, '');
+  const apiKey = String(process.env.UPI_GATEWAY_API_KEY || '').trim();
+  const apiSecret = String(process.env.UPI_GATEWAY_API_SECRET || '').trim();
+  return { baseUrl, apiKey, apiSecret };
+}
+
+function isValidUpiGatewayBaseUrl(baseUrl) {
+  if (!baseUrl) return false;
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol === 'https:') return true;
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
+function isUpiGatewayConfigured() {
+  const { baseUrl, apiKey, apiSecret } = getUpiGatewayConfig();
+  return Boolean(isValidUpiGatewayBaseUrl(baseUrl) && apiKey.length > 0 && apiSecret.length > 0);
+}
+
 function isRuPayXConfigured() {
   const { token } = getRuPayXConfig();
   return token.length > 0;
+}
+
+function getActivePaymentMode() {
+  if (isUpiGatewayConfigured()) return 'upi_gateway';
+  if (isRuPayXConfigured()) return 'rupayx';
+  return 'sandbox';
 }
 
 function assertAllowedRuPayXUrl(urlString) {
@@ -88,10 +118,11 @@ function createWithdrawalRequest({ amount, upiId }) {
     return { ok: false, error: 'Enter a valid UPI ID (e.g. name@upi) to withdraw.' };
   }
 
+  const activeMode = getActivePaymentMode();
   const refId = `wd_${crypto.randomBytes(10).toString('hex')}`;
   return {
     ok: true,
-    mode: isRuPayXConfigured() ? 'rupayx_pending_24h' : 'sandbox_pending_24h',
+    mode: activeMode === 'sandbox' ? 'sandbox_pending_24h' : `${activeMode}_pending_24h`,
     ...calc,
     upiId: cleanUpi,
     refId,
@@ -218,6 +249,111 @@ function verifyWebhookHmac(rawBody, signatureHeader, webhookSecret) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+async function createUpiGatewayOrder({ amount, orderId, redirectUrl = '', customerName = '', customerEmail = '', note = 'Daobee Deposit' }) {
+  const cfg = getUpiGatewayConfig();
+  if (!isUpiGatewayConfigured()) {
+    return { ok: false, error: 'Self-hosted UPI Gateway is not configured.' };
+  }
+
+  const cleanAmount = Math.floor(Number(amount));
+  if (!Number.isSafeInteger(cleanAmount) || cleanAmount < MIN_DEPOSIT || cleanAmount > MAX_DEPOSIT) {
+    return { ok: false, error: `Deposit amount must be between ₹${MIN_DEPOSIT} and ₹${MAX_DEPOSIT}.` };
+  }
+
+  const endpoint = `${cfg.baseUrl}/api/v1/orders`;
+  const basePayload = {
+    amount: cleanAmount,
+    client_order_id: String(orderId).slice(0, 64),
+    customer_name: String(customerName || 'Daobee Player').slice(0, 100),
+    customer_email: customerEmail ? String(customerEmail).slice(0, 255) : undefined,
+    note: String(note || 'Daobee Deposit').slice(0, 50),
+  };
+
+  const canRedirect = typeof redirectUrl === 'string' && redirectUrl.startsWith('https://');
+  const sendRequest = async (includeRedirect) => {
+    const body = includeRedirect && canRedirect ? { ...basePayload, redirect_url: redirectUrl } : basePayload;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'X-Api-Key': cfg.apiKey,
+        'X-Api-Secret': cfg.apiSecret,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  try {
+    let { res, data } = await sendRequest(canRedirect);
+    // If redirect_url fails domain allowlist validation before merchant finishes Settings, retry without it
+    if (res.status === 422 && canRedirect && data?.errors?.redirect_url) {
+      ({ res, data } = await sendRequest(false));
+    }
+
+    const paymentUrl = String(data?.data?.payment_url || '');
+    if (!res.ok || !paymentUrl || data?.success === false) {
+      return {
+        ok: false,
+        error: data?.message || `UPI Gateway order creation failed (HTTP ${res.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      mode: 'upi_gateway',
+      orderId,
+      gatewayOrderId: String(data?.data?.order_id || ''),
+      amount: cleanAmount,
+      paymentUrl,
+    };
+  } catch {
+    return { ok: false, error: 'Could not reach self-hosted UPI Gateway right now. Please try again.' };
+  }
+}
+
+async function checkUpiGatewayOrderStatus({ orderId }) {
+  const cfg = getUpiGatewayConfig();
+  if (!isUpiGatewayConfigured()) {
+    return { ok: false, paid: false, error: 'Self-hosted UPI Gateway is not configured.' };
+  }
+
+  const endpoint = `${cfg.baseUrl}/api/v1/orders/${encodeURIComponent(String(orderId))}`;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        'X-Api-Key': cfg.apiKey,
+        'X-Api-Secret': cfg.apiSecret,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    const orderData = data?.data || {};
+    if (orderData.client_order_id && String(orderData.client_order_id) !== String(orderId)) {
+      return { ok: false, paid: false, rawStatus: 'ORDER_MISMATCH', amount: 0, error: 'Order ID mismatch from gateway.' };
+    }
+
+    const rawStatus = String(orderData.status || '').toUpperCase();
+    const paid = ['PAID', 'SUCCESS', 'COMPLETED', 'SETTLED'].includes(rawStatus);
+    const amount = Number(orderData.amount || 0);
+
+    return {
+      ok: res.ok,
+      paid,
+      rawStatus,
+      amount,
+    };
+  } catch {
+    return { ok: false, paid: false, error: 'Could not verify order status with UPI Gateway.' };
+  }
+}
+
 module.exports = {
   MIN_DEPOSIT,
   MAX_DEPOSIT,
@@ -226,11 +362,16 @@ module.exports = {
   WITHDRAW_FEE_PCT,
   PAYOUT_WINDOW_HOURS,
   ALLOWED_METHODS,
+  isUpiGatewayConfigured,
   isRuPayXConfigured,
+  getActivePaymentMode,
+  getUpiGatewayConfig,
   generateOrderId,
   calculateWithdrawal,
   createSandboxDeposit,
   createWithdrawalRequest,
+  createUpiGatewayOrder,
+  checkUpiGatewayOrderStatus,
   createRuPayXOrder,
   checkRuPayXOrderStatus,
   verifyWebhookHmac,

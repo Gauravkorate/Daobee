@@ -1,6 +1,9 @@
 'use strict';
 
 // Force sandbox payment mode & isolated SQLite during offline automated tests
+process.env.UPI_GATEWAY_BASE_URL = '';
+process.env.UPI_GATEWAY_API_KEY = '';
+process.env.UPI_GATEWAY_API_SECRET = '';
 process.env.RUPAYX_API_TOKEN = '';
 process.env.DATABASE_URL = '';
 
@@ -428,6 +431,12 @@ async function run() {
       data: { order_id: 'nonexistent_order_check' },
     });
     assert.strictEqual(nestedHook.status, 404, 'Nested data.order_id must be extracted (not 400 Missing order_id)');
+
+    const upiGwHook = await p1.req('POST', '/api/wallet/webhook', {
+      event: 'order.paid',
+      data: { order_id: 'INTERNAL_GW_ID', client_order_id: 'DAOBEE_NONEXISTENT' },
+    });
+    assert.strictEqual(upiGwHook.status, 404, 'upi-gateway data.client_order_id must be extracted');
 
     // 7. Signup Player 2 & Real 2-Player WebSocket Matchmaking + WebRTC Signaling + 2x/₹0 Settlement
     const p2 = createClient(port);
