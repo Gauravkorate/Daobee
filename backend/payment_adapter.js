@@ -201,12 +201,14 @@ async function checkUpiGatewayOrderStatus({ orderId }) {
     const rawStatus = String(orderData.status || '').toUpperCase();
     const paid = ['PAID', 'SUCCESS', 'COMPLETED', 'SETTLED'].includes(rawStatus);
     const amount = Number(orderData.amount || 0);
+    const utr = String(orderData.utr || orderData.submitted_utr || '').trim();
 
     return {
       ok: res.ok,
       paid,
       rawStatus,
       amount,
+      utr,
     };
   } catch {
     return { ok: false, paid: false, error: 'Could not verify order status with UPI Gateway.' };

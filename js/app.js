@@ -145,6 +145,8 @@
         renderWalletModal();
         clearLobbyError();
         showInlineFeedback(walletFeedback, `Payment confirmed! Wallet updated to ₹${res.session.balance}.`, true);
+      } else if (res.status === 'REVIEW') {
+        showInlineFeedback(walletFeedback, 'UTR submitted! Waiting for instant confirmation — your wallet will update automatically.', true);
       } else if (manual) {
         showInlineFeedback(walletFeedback, `Payment status: ${res.status || 'PENDING'}. Complete payment and tap Verify again.`, false);
       }

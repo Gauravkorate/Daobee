@@ -10,13 +10,26 @@
   const btnRefresh = document.getElementById('btn-admin-refresh');
   const btnLogout = document.getElementById('btn-admin-logout');
   const feedbackEl = document.getElementById('admin-feedback');
+
+  const sectionTabs = document.querySelectorAll('.admin-section-tab');
+  const panelDeposits = document.getElementById('admin-panel-deposits');
+  const panelWithdrawals = document.getElementById('admin-panel-withdrawals');
+
+  const statDepPendingCount = document.getElementById('stat-dep-pending-count');
+  const statDepReviewCount = document.getElementById('stat-dep-review-count');
+  const statDepPendingTotal = document.getElementById('stat-dep-pending-total');
+  const depFilterBtns = document.querySelectorAll('.admin-dep-filter-btn');
+  const depListEl = document.getElementById('admin-dep-list');
+
   const statPendingCount = document.getElementById('stat-pending-count');
   const statPendingNet = document.getElementById('stat-pending-net');
   const statFeesEarned = document.getElementById('stat-fees-earned');
   const filterBtns = document.querySelectorAll('.admin-filter-btn');
   const wdListEl = document.getElementById('admin-wd-list');
 
-  let currentStatus = 'pending_24h';
+  let activeSection = 'deposits';
+  let currentDepStatus = 'pending';
+  let currentWdStatus = 'pending_24h';
 
   function getCookie(name) {
     const prefix = `${name}=`;
@@ -75,6 +88,130 @@
     } catch {
       return iso;
     }
+  }
+
+  function switchSection(section) {
+    activeSection = section === 'withdrawals' ? 'withdrawals' : 'deposits';
+    sectionTabs.forEach((tab) => tab.classList.toggle('is-active', tab.dataset.section === activeSection));
+    panelDeposits.hidden = activeSection !== 'deposits';
+    panelWithdrawals.hidden = activeSection !== 'withdrawals';
+    feedbackEl.hidden = true;
+    if (activeSection === 'deposits') loadDeposits();
+    else loadWithdrawals();
+  }
+
+  function renderDeposits(rows) {
+    depListEl.textContent = '';
+    if (!rows.length) {
+      const empty = document.createElement('p');
+      empty.className = 'admin-empty';
+      empty.textContent = 'No deposit orders in this view.';
+      depListEl.appendChild(empty);
+      return;
+    }
+
+    rows.forEach((d) => {
+      const card = document.createElement('article');
+      card.className = 'admin-wd-card';
+
+      const head = document.createElement('div');
+      head.className = 'admin-wd-head';
+
+      const who = document.createElement('div');
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = d.userName;
+      const emailEl = document.createElement('span');
+      emailEl.className = 'admin-muted';
+      emailEl.textContent = d.userEmail;
+      who.append(nameEl, emailEl);
+
+      const isReview = d.status === 'pending' && (d.submittedUtr || d.gatewayStatus === 'REVIEW');
+      const badge = document.createElement('span');
+      badge.className = `admin-status-badge status-${isReview ? 'review' : d.status}`;
+      badge.textContent = isReview ? 'UTR SUBMITTED' : d.status.toUpperCase();
+      head.append(who, badge);
+
+      const moneyRow = document.createElement('div');
+      moneyRow.className = 'admin-wd-money';
+
+      const amtEl = document.createElement('strong');
+      amtEl.className = 'admin-pay-amount text-gold';
+      amtEl.textContent = `₹${d.amount}`;
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'admin-muted';
+      const gwState = d.gatewayStatus ? ` · GW: ${d.gatewayStatus}` : '';
+      metaEl.textContent = `${d.orderId}${gwState} · ${formatDate(d.createdAt)}`;
+      moneyRow.append(amtEl, metaEl);
+
+      card.append(head, moneyRow);
+
+      if (d.submittedUtr) {
+        const utrRow = document.createElement('div');
+        utrRow.className = 'admin-upi-row';
+
+        const utrCode = document.createElement('code');
+        utrCode.className = 'admin-upi-code';
+        utrCode.textContent = `UTR: ${d.submittedUtr}`;
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn-subtle btn-sm';
+        copyBtn.textContent = 'Copy UTR';
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(d.submittedUtr);
+            copyBtn.textContent = 'Copied!';
+            window.setTimeout(() => { copyBtn.textContent = 'Copy UTR'; }, 1500);
+          } catch {
+            showFeedback(`UTR: ${d.submittedUtr}`, true);
+          }
+        });
+        utrRow.append(utrCode, copyBtn);
+        card.appendChild(utrRow);
+      }
+
+      if (d.status === 'pending') {
+        const actions = document.createElement('div');
+        actions.className = 'admin-wd-actions';
+
+        const approveBtn = document.createElement('button');
+        approveBtn.type = 'button';
+        approveBtn.className = 'btn-primary btn-sm';
+        approveBtn.textContent = `Approve & Credit ₹${d.amount}`;
+        approveBtn.addEventListener('click', async () => {
+          const utrNote = d.submittedUtr ? ` (UTR: ${d.submittedUtr})` : '';
+          if (!window.confirm(`Confirm you received ₹${d.amount}${utrNote} from ${d.userName} in your bank/UPI app?`)) return;
+          const res = await apiFetch('/api/admin/deposits/approve', { method: 'POST', body: { orderId: d.orderId } });
+          if (!res.ok) {
+            showFeedback(res.data?.error || 'Could not approve deposit.', false);
+            return;
+          }
+          showFeedback(`Approved & credited ₹${d.amount} to ${d.userName}'s wallet!`, true);
+          loadDeposits();
+        });
+
+        const rejectBtn = document.createElement('button');
+        rejectBtn.type = 'button';
+        rejectBtn.className = 'btn-subtle btn-sm admin-reject-btn';
+        rejectBtn.textContent = 'Reject';
+        rejectBtn.addEventListener('click', async () => {
+          if (!window.confirm(`Reject deposit order ${d.orderId} (₹${d.amount})?`)) return;
+          const res = await apiFetch('/api/admin/deposits/reject', { method: 'POST', body: { orderId: d.orderId } });
+          if (!res.ok) {
+            showFeedback(res.data?.error || 'Could not reject deposit.', false);
+            return;
+          }
+          showFeedback(`Rejected deposit ${d.orderId}.`, true);
+          loadDeposits();
+        });
+
+        actions.append(approveBtn, rejectBtn);
+        card.appendChild(actions);
+      }
+
+      depListEl.appendChild(card);
+    });
   }
 
   function renderWithdrawals(rows) {
@@ -185,8 +322,26 @@
     });
   }
 
+  async function loadDeposits() {
+    const res = await apiFetch(`/api/admin/deposits?status=${encodeURIComponent(currentDepStatus)}`);
+    if (res.status === 401) {
+      loginSection.hidden = false;
+      dashboardSection.hidden = true;
+      return;
+    }
+    if (!res.ok) {
+      showFeedback(res.data?.error || 'Failed to load deposits.', false);
+      return;
+    }
+    const sum = res.data.summary || {};
+    statDepPendingCount.textContent = String(sum.pendingCount || 0);
+    statDepReviewCount.textContent = String(sum.reviewCount || 0);
+    statDepPendingTotal.textContent = `₹${sum.pendingAmountTotal || 0}`;
+    renderDeposits(res.data.deposits || []);
+  }
+
   async function loadWithdrawals() {
-    const res = await apiFetch(`/api/admin/withdrawals?status=${encodeURIComponent(currentStatus)}`);
+    const res = await apiFetch(`/api/admin/withdrawals?status=${encodeURIComponent(currentWdStatus)}`);
     if (res.status === 401) {
       loginSection.hidden = false;
       dashboardSection.hidden = true;
@@ -208,7 +363,7 @@
     if (me.ok && me.data?.authenticated) {
       loginSection.hidden = true;
       dashboardSection.hidden = false;
-      loadWithdrawals();
+      switchSection('deposits');
     } else {
       loginSection.hidden = false;
       dashboardSection.hidden = true;
@@ -235,15 +390,20 @@
       loginSection.hidden = true;
       dashboardSection.hidden = false;
       feedbackEl.hidden = true;
-      loadWithdrawals();
+      switchSection('deposits');
     } finally {
       btnLogin.disabled = false;
     }
   });
 
+  sectionTabs.forEach((tab) => {
+    tab.addEventListener('click', () => switchSection(tab.dataset.section || 'deposits'));
+  });
+
   btnRefresh.addEventListener('click', () => {
     feedbackEl.hidden = true;
-    loadWithdrawals();
+    if (activeSection === 'deposits') loadDeposits();
+    else loadWithdrawals();
   });
 
   btnLogout.addEventListener('click', async () => {
@@ -252,11 +412,20 @@
     loginSection.hidden = false;
   });
 
+  depFilterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      depFilterBtns.forEach((b) => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      currentDepStatus = btn.dataset.status || 'pending';
+      loadDeposits();
+    });
+  });
+
   filterBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       filterBtns.forEach((b) => b.classList.remove('is-active'));
       btn.classList.add('is-active');
-      currentStatus = btn.dataset.status || 'pending_24h';
+      currentWdStatus = btn.dataset.status || 'pending_24h';
       loadWithdrawals();
     });
   });

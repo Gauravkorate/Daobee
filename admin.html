@@ -59,29 +59,64 @@
 
       <div id="admin-feedback" class="wallet-feedback" role="status" hidden></div>
 
-      <div class="admin-summary-grid">
-        <article class="admin-stat-card">
-          <span>Pending (24h)</span>
-          <strong id="stat-pending-count" class="text-gold">0</strong>
-        </article>
-        <article class="admin-stat-card">
-          <span>Net To Send</span>
-          <strong id="stat-pending-net" class="text-emerald">₹0</strong>
-        </article>
-        <article class="admin-stat-card">
-          <span>6% Fees Earned</span>
-          <strong id="stat-fees-earned" class="text-gold">₹0</strong>
-        </article>
+      <div class="admin-section-tabs" role="tablist" aria-label="Admin sections">
+        <button type="button" class="admin-section-tab is-active" data-section="deposits">Deposits (1-Tap Approve)</button>
+        <button type="button" class="admin-section-tab" data-section="withdrawals">Withdrawals (24h Payouts)</button>
       </div>
 
-      <div class="admin-filters" role="tablist" aria-label="Filter withdrawals">
-        <button type="button" class="admin-filter-btn is-active" data-status="pending_24h">Pending (24h)</button>
-        <button type="button" class="admin-filter-btn" data-status="paid">Paid</button>
-        <button type="button" class="admin-filter-btn" data-status="rejected">Rejected</button>
-        <button type="button" class="admin-filter-btn" data-status="all">All</button>
+      <!-- DEPOSITS PANEL -->
+      <div id="admin-panel-deposits">
+        <div class="admin-summary-grid">
+          <article class="admin-stat-card">
+            <span>Pending Deposits</span>
+            <strong id="stat-dep-pending-count" class="text-gold">0</strong>
+          </article>
+          <article class="admin-stat-card">
+            <span>UTR Submitted</span>
+            <strong id="stat-dep-review-count" class="text-emerald">0</strong>
+          </article>
+          <article class="admin-stat-card">
+            <span>Pending Total</span>
+            <strong id="stat-dep-pending-total" class="text-gold">₹0</strong>
+          </article>
+        </div>
+
+        <div class="admin-filters" role="tablist" aria-label="Filter deposits">
+          <button type="button" class="admin-dep-filter-btn is-active" data-status="pending">Pending</button>
+          <button type="button" class="admin-dep-filter-btn" data-status="paid">Paid</button>
+          <button type="button" class="admin-dep-filter-btn" data-status="rejected">Rejected</button>
+          <button type="button" class="admin-dep-filter-btn" data-status="all">All</button>
+        </div>
+
+        <div id="admin-dep-list" class="admin-wd-list"></div>
       </div>
 
-      <div id="admin-wd-list" class="admin-wd-list"></div>
+      <!-- WITHDRAWALS PANEL -->
+      <div id="admin-panel-withdrawals" hidden>
+        <div class="admin-summary-grid">
+          <article class="admin-stat-card">
+            <span>Pending (24h)</span>
+            <strong id="stat-pending-count" class="text-gold">0</strong>
+          </article>
+          <article class="admin-stat-card">
+            <span>Net To Send</span>
+            <strong id="stat-pending-net" class="text-emerald">₹0</strong>
+          </article>
+          <article class="admin-stat-card">
+            <span>6% Fees Earned</span>
+            <strong id="stat-fees-earned" class="text-gold">₹0</strong>
+          </article>
+        </div>
+
+        <div class="admin-filters" role="tablist" aria-label="Filter withdrawals">
+          <button type="button" class="admin-filter-btn is-active" data-status="pending_24h">Pending (24h)</button>
+          <button type="button" class="admin-filter-btn" data-status="paid">Paid</button>
+          <button type="button" class="admin-filter-btn" data-status="rejected">Rejected</button>
+          <button type="button" class="admin-filter-btn" data-status="all">All</button>
+        </div>
+
+        <div id="admin-wd-list" class="admin-wd-list"></div>
+      </div>
     </section>
   </main>
 

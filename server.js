@@ -742,6 +742,73 @@ function createAppServer(options = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/admin/deposits') {
+        const parsedUrl = new URL(req.url || '/', `http://localhost:${port}`);
+        const status = String(parsedUrl.searchParams.get('status') || 'pending');
+        const allRows = await db.listPaymentOrders('all', 100);
+        const pendingToCheck = allRows.filter((r) => r.status === 'pending').slice(0, 15);
+        if (isUpiGatewayConfigured() && pendingToCheck.length > 0) {
+          await Promise.all(pendingToCheck.map(async (row) => {
+            try {
+              const check = await checkUpiGatewayOrderStatus({ orderId: row.orderId });
+              row.gatewayStatus = check.rawStatus || (check.ok ? 'PENDING' : 'UNKNOWN');
+              row.submittedUtr = check.utr || '';
+              const amountMatches = check.amount <= 0 || Math.floor(check.amount) === row.amount;
+              if (check.ok && check.paid && amountMatches) {
+                await db.markOrderPaidAndCreditAtomic({ orderId: row.orderId, userId: row.userId, amount: row.amount });
+                row.status = 'paid';
+              }
+            } catch {
+              row.gatewayStatus = 'UNKNOWN';
+              row.submittedUtr = '';
+            }
+          }));
+        }
+        let pendingCount = 0;
+        let reviewCount = 0;
+        let pendingAmountTotal = 0;
+        for (const r of allRows) {
+          if (r.status === 'pending') {
+            pendingCount += 1;
+            pendingAmountTotal += r.amount;
+            if (r.submittedUtr || r.gatewayStatus === 'REVIEW') {
+              reviewCount += 1;
+            }
+          }
+        }
+        const deposits = status === 'all' ? allRows : allRows.filter((r) => r.status === status);
+        sendJson(req, res, 200, {
+          ok: true,
+          deposits,
+          summary: { pendingCount, reviewCount, pendingAmountTotal },
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/deposits/approve') {
+        const orderId = String(body.orderId || '').trim();
+        const resCredit = await db.markOrderPaidAndCreditAtomic({ orderId });
+        if (!resCredit.ok) {
+          sendJson(req, res, 400, { error: resCredit.error });
+          return;
+        }
+        await db.writeAudit(null, 'admin_dep_approved', ipKey);
+        sendJson(req, res, 200, { ok: true, idempotent: Boolean(resCredit.idempotent) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/deposits/reject') {
+        const orderId = String(body.orderId || '').trim();
+        const resRej = await db.rejectPaymentOrder(orderId);
+        if (!resRej.ok) {
+          sendJson(req, res, 400, { error: resRej.error });
+          return;
+        }
+        await db.writeAudit(null, 'admin_dep_rejected', ipKey);
+        sendJson(req, res, 200, { ok: true });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/admin/withdrawals') {
         const parsedUrl = new URL(req.url || '/', `http://localhost:${port}`);
         const status = String(parsedUrl.searchParams.get('status') || 'all');

@@ -2171,6 +2171,32 @@ button:disabled {
   margin-bottom: 1rem;
 }
 
+.admin-section-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.admin-section-tab {
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-section-tab.is-active {
+  background: var(--gold-dim);
+  border-color: var(--gold);
+  color: var(--gold-bright);
+}
+
+.admin-dep-filter-btn,
 .admin-filter-btn {
   padding: 0.45rem 0.9rem;
   border-radius: 999px;
@@ -2183,10 +2209,17 @@ button:disabled {
   cursor: pointer;
 }
 
+.admin-dep-filter-btn.is-active,
 .admin-filter-btn.is-active {
   background: var(--gold-dim);
   border-color: var(--gold);
   color: var(--gold-bright);
+}
+
+.admin-status-badge.status-review {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.14);
 }
 
 .admin-wd-list {

@@ -448,6 +448,25 @@ async function run() {
     const meAfterRej = await pRej.req('GET', '/api/auth/me');
     assert.strictEqual(meAfterRej.json.user.balance, 240, 'Rejected withdrawal refunded full ₹240');
 
+    // Admin 1-Tap Deposit Approval tests (approve + idempotent repeat + reject)
+    const rejProfile = meAfterRej.json.user;
+    await app.db.createPaymentOrder({ orderId: 'DAOBEE_DEP_TEST1', userId: rejProfile.id, amount: 150, provider: 'upi_gateway' });
+    await app.db.createPaymentOrder({ orderId: 'DAOBEE_DEP_TEST2', userId: rejProfile.id, amount: 200, provider: 'upi_gateway' });
+    const depList = await adminClient.req('GET', '/api/admin/deposits?status=pending');
+    assert.strictEqual(depList.status, 200);
+    assert.strictEqual(depList.json.deposits.length, 2, 'Both pending deposits listed');
+    assert.strictEqual(depList.json.summary.pendingAmountTotal, 350);
+
+    const appDep1 = await adminClient.req('POST', '/api/admin/deposits/approve', { orderId: 'DAOBEE_DEP_TEST1' });
+    assert.strictEqual(appDep1.status, 200);
+    assert.strictEqual(appDep1.json.idempotent, false);
+    const appDep1Again = await adminClient.req('POST', '/api/admin/deposits/approve', { orderId: 'DAOBEE_DEP_TEST1' });
+    assert.strictEqual(appDep1Again.json.idempotent, true, 'Duplicate approval is idempotent');
+    const rejDep2 = await adminClient.req('POST', '/api/admin/deposits/reject', { orderId: 'DAOBEE_DEP_TEST2' });
+    assert.strictEqual(rejDep2.status, 200);
+    const afterDepOps = await pRej.req('GET', '/api/auth/me');
+    assert.strictEqual(afterDepOps.json.user.balance, 390, '240 + 150 credited, rejected 200 ignored');
+
     // Webhook HMAC helper sanity check
     const raw = '{"event":"payment.captured"}';
     const sig = crypto.createHmac('sha256', 'whsec_test').update(raw).digest('hex');

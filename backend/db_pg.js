@@ -622,6 +622,54 @@ function createPgDatabase(connectionString, dataDir) {
     return res.rows;
   }
 
+  async function listPaymentOrders(status = 'all', limit = 100) {
+    await ready;
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
+    const allowed = ['pending', 'paid', 'rejected'];
+    const filterStatus = allowed.includes(status) ? status : null;
+    const res = filterStatus
+      ? await pool.query(
+        `SELECT p.*, u.name AS user_name, u.email AS user_email
+         FROM payment_orders p
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE p.status = $1
+         ORDER BY p.created_at DESC LIMIT $2`,
+        [filterStatus, safeLimit],
+      )
+      : await pool.query(
+        `SELECT p.*, u.name AS user_name, u.email AS user_email
+         FROM payment_orders p
+         LEFT JOIN users u ON u.id = p.user_id
+         ORDER BY p.created_at DESC LIMIT $1`,
+        [safeLimit],
+      );
+    return res.rows.map((r) => ({
+      orderId: r.order_id,
+      userId: r.user_id,
+      userName: r.user_name || 'Player',
+      userEmail: r.user_email || '',
+      amount: Number(r.amount) || 0,
+      provider: r.provider,
+      status: r.status,
+      paymentUrl: r.payment_url || '',
+      createdAt: r.created_at,
+      paidAt: r.paid_at || '',
+    }));
+  }
+
+  async function rejectPaymentOrder(orderId) {
+    if (!orderId) return { ok: false, error: 'Missing order ID.' };
+    await ready;
+    const res = await pool.query(
+      "UPDATE payment_orders SET status = 'rejected' WHERE order_id = $1 AND status = 'pending'",
+      [String(orderId)],
+    );
+    if (res.rowCount === 0) {
+      return { ok: false, error: 'Deposit order not found or already processed.' };
+    }
+    return { ok: true };
+  }
+
   async function markOrderPaidAndCreditAtomic({ orderId, userId, amount }) {
     return withTransaction(async (client) => {
       const orderRes = await client.query('SELECT * FROM payment_orders WHERE order_id = $1 FOR UPDATE', [
@@ -796,6 +844,8 @@ function createPgDatabase(connectionString, dataDir) {
     createPaymentOrder,
     getPaymentOrder,
     getPendingPaymentOrders,
+    listPaymentOrders,
+    rejectPaymentOrder,
     markOrderPaidAndCreditAtomic,
     atomicRequestWithdrawal,
     listWithdrawalRequests,

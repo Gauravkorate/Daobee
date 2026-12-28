@@ -572,6 +572,46 @@ function createDatabase(dataDir, options = {}) {
     ).all(String(userId), safeLimit);
   }
 
+  function listPaymentOrders(status = 'all', limit = 100) {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
+    const allowed = ['pending', 'paid', 'rejected'];
+    const filterStatus = allowed.includes(status) ? status : null;
+    const sql = filterStatus
+      ? `SELECT p.*, u.name AS user_name, u.email AS user_email
+         FROM payment_orders p
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE p.status = ?
+         ORDER BY p.created_at DESC LIMIT ?`
+      : `SELECT p.*, u.name AS user_name, u.email AS user_email
+         FROM payment_orders p
+         LEFT JOIN users u ON u.id = p.user_id
+         ORDER BY p.created_at DESC LIMIT ?`;
+    const rows = filterStatus
+      ? db.prepare(sql).all(filterStatus, safeLimit)
+      : db.prepare(sql).all(safeLimit);
+    return rows.map((r) => ({
+      orderId: r.order_id,
+      userId: r.user_id,
+      userName: r.user_name || 'Player',
+      userEmail: r.user_email || '',
+      amount: Number(r.amount) || 0,
+      provider: r.provider,
+      status: r.status,
+      paymentUrl: r.payment_url || '',
+      createdAt: r.created_at,
+      paidAt: r.paid_at || '',
+    }));
+  }
+
+  function rejectPaymentOrder(orderId) {
+    if (!orderId) return { ok: false, error: 'Missing order ID.' };
+    const info = db.prepare("UPDATE payment_orders SET status = 'rejected' WHERE order_id = ? AND status = 'pending'").run(String(orderId));
+    if (info.changes === 0) {
+      return { ok: false, error: 'Deposit order not found or already processed.' };
+    }
+    return { ok: true };
+  }
+
   function markOrderPaidAndCreditAtomic({ orderId, userId, amount }) {
     return withTransaction(() => {
       const order = getPaymentOrder(orderId);
@@ -722,6 +762,8 @@ function createDatabase(dataDir, options = {}) {
     createPaymentOrder,
     getPaymentOrder,
     getPendingPaymentOrders,
+    listPaymentOrders,
+    rejectPaymentOrder,
     markOrderPaidAndCreditAtomic,
     atomicRequestWithdrawal,
     listWithdrawalRequests,
