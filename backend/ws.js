@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_FRAME_PAYLOAD = 64 * 1024; // 64 KB cap per WS message
+const MAX_FRAME_PAYLOAD = 128 * 1024; // 128 KB cap per WS message
 
 function encodeFrame(opcode, payloadBuf) {
   const len = payloadBuf.length;
@@ -92,6 +92,9 @@ function attachWebSocketServer(httpServer, { path = '/ws', authenticate, isOrigi
 
     let buffer = Buffer.alloc(0);
     let closed = false;
+    let fragmentOpcode = null;
+    let fragmentChunks = [];
+    let fragmentBytes = 0;
     const listeners = { message: [], close: [] };
 
     const ws = {
@@ -134,6 +137,7 @@ function attachWebSocketServer(httpServer, { path = '/ws', authenticate, isOrigi
       while (buffer.length >= 2) {
         const b0 = buffer[0];
         const b1 = buffer[1];
+        const fin = (b0 & 0x80) !== 0;
         const opcode = b0 & 0x0f;
         const masked = (b1 & 0x80) !== 0;
         let payloadLen = b1 & 0x7f;
@@ -192,8 +196,35 @@ function attachWebSocketServer(httpServer, { path = '/ws', authenticate, isOrigi
         }
         if (opcode === 0x1) {
           ws.isAlive = true;
-          const text = payload.toString('utf8');
-          listeners.message.forEach((fn) => fn(text));
+          if (fin) {
+            fragmentOpcode = null;
+            fragmentChunks = [];
+            fragmentBytes = 0;
+            const text = payload.toString('utf8');
+            listeners.message.forEach((fn) => fn(text));
+          } else {
+            fragmentOpcode = 0x1;
+            fragmentChunks = [payload];
+            fragmentBytes = payload.length;
+          }
+          continue;
+        }
+        if (opcode === 0x0) {
+          ws.isAlive = true;
+          if (fragmentOpcode !== 0x1) continue;
+          fragmentBytes += payload.length;
+          if (fragmentBytes > MAX_FRAME_PAYLOAD) {
+            ws.close(1009);
+            return;
+          }
+          fragmentChunks.push(payload);
+          if (fin) {
+            const text = Buffer.concat(fragmentChunks).toString('utf8');
+            fragmentOpcode = null;
+            fragmentChunks = [];
+            fragmentBytes = 0;
+            listeners.message.forEach((fn) => fn(text));
+          }
         }
       }
     }

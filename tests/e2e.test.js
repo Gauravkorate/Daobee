@@ -115,23 +115,38 @@ function createClient(port) {
           }
         });
 
-        function send(obj) {
-          const data = Buffer.from(JSON.stringify(obj), 'utf8');
+        function writeRawFrame(opcode, fin, chunkBuf) {
           const mask = crypto.randomBytes(4);
           let hdr;
-          if (data.length < 126) {
+          if (chunkBuf.length < 126) {
             hdr = Buffer.alloc(2);
-            hdr[0] = 0x81;
-            hdr[1] = 0x80 | data.length;
+            hdr[0] = (fin ? 0x80 : 0x00) | opcode;
+            hdr[1] = 0x80 | chunkBuf.length;
           } else {
             hdr = Buffer.alloc(4);
-            hdr[0] = 0x81;
+            hdr[0] = (fin ? 0x80 : 0x00) | opcode;
             hdr[1] = 0x80 | 126;
-            hdr.writeUInt16BE(data.length, 2);
+            hdr.writeUInt16BE(chunkBuf.length, 2);
           }
-          const masked = Buffer.alloc(data.length);
-          for (let i = 0; i < data.length; i += 1) masked[i] = data[i] ^ mask[i & 3];
+          const masked = Buffer.alloc(chunkBuf.length);
+          for (let i = 0; i < chunkBuf.length; i += 1) masked[i] = chunkBuf[i] ^ mask[i & 3];
           socket.write(Buffer.concat([hdr, mask, masked]));
+        }
+
+        function send(obj) {
+          const data = Buffer.from(JSON.stringify(obj), 'utf8');
+          writeRawFrame(0x1, true, data);
+        }
+
+        function sendFragmented(obj, chunkCount = 3) {
+          const data = Buffer.from(JSON.stringify(obj), 'utf8');
+          const size = Math.ceil(data.length / chunkCount);
+          for (let i = 0; i < chunkCount; i += 1) {
+            const slice = data.subarray(i * size, (i + 1) * size);
+            const opcode = i === 0 ? 0x1 : 0x0;
+            const fin = i === chunkCount - 1;
+            writeRawFrame(opcode, fin, slice);
+          }
         }
 
         function waitFor(pred, timeoutMs = 4000) {
@@ -147,7 +162,7 @@ function createClient(port) {
           socket.destroy();
         }
 
-        resolve({ send, waitFor, messages, close });
+        resolve({ send, sendFragmented, waitFor, messages, close });
       });
       r.on('response', (res) => reject(new Error(`WS rejected with ${res.statusCode}`)));
       r.on('error', reject);
@@ -425,10 +440,15 @@ async function run() {
     assert.strictEqual(m1.profile.balance, 70, 'P1 ₹30 deducted');
     assert.strictEqual(m2.profile.balance, 70, 'P2 ₹30 deducted');
 
-    // WebRTC signaling relay check
+    // WebRTC signaling relay check (unfragmented + RFC 6455 fragmented 6 KB SDP offer)
     ws1.send({ type: 'webrtc_offer', payload: { type: 'offer', sdp: 'fake-sdp' } });
     const gotOffer = await ws2.waitFor((m) => m.type === 'webrtc_offer');
     assert.strictEqual(gotOffer.payload.sdp, 'fake-sdp');
+
+    const bigSdp = `v=0\r\na=sdp:${'x'.repeat(6000)}`;
+    ws1.sendFragmented({ type: 'webrtc_offer', payload: { type: 'offer', sdp: bigSdp } }, 3);
+    const gotBigOffer = await ws2.waitFor((m) => m.type === 'webrtc_offer' && m.payload?.sdp?.length === bigSdp.length);
+    assert.strictEqual(gotBigOffer.payload.sdp, bigSdp, 'Fragmented 6 KB WebRTC SDP offer must reassemble intact');
 
     await ws1.waitFor((m) => m.type === 'shout_start');
     await ws2.waitFor((m) => m.type === 'shout_start');

@@ -513,7 +513,7 @@
           if (this.peerConnection.signalingState === 'stable') {
             const offer = await this.peerConnection.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
             await this.peerConnection.setLocalDescription(offer);
-            this.sendWs({ type: 'webrtc_offer', payload: offer });
+            this.sendWs({ type: 'webrtc_offer', payload: this.serializeDescription(offer) });
           }
         }
       } catch {
