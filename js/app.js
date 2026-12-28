@@ -113,6 +113,73 @@
   const walletTxList = document.getElementById('wallet-tx-list');
   const quickDepositButtons = document.querySelectorAll('.quick-deposit-btn');
   let pendingOrderId = '';
+  let depositPollTimer = null;
+  let depositPollAttempts = 0;
+  let depositPollInFlight = false;
+  const MAX_DEPOSIT_POLL_ATTEMPTS = 45;
+
+  function stopDepositPolling() {
+    if (depositPollTimer !== null) {
+      window.clearInterval(depositPollTimer);
+      depositPollTimer = null;
+    }
+    depositPollAttempts = 0;
+  }
+
+  async function checkPendingDepositOnce({ manual = false } = {}) {
+    if (!pendingOrderId || depositPollInFlight) return;
+    depositPollInFlight = true;
+    try {
+      const orderToCheck = pendingOrderId;
+      const res = await window.DaobeeStore.verifyDepositOrder(orderToCheck);
+      if (orderToCheck !== pendingOrderId) return;
+      if (!res.ok) {
+        if (manual) showInlineFeedback(walletFeedback, res.error, false);
+        return;
+      }
+      if (res.paid) {
+        stopDepositPolling();
+        pendingOrderId = '';
+        depositPendingBox.hidden = true;
+        syncAllSessionViews();
+        renderWalletModal();
+        clearLobbyError();
+        showInlineFeedback(walletFeedback, `Payment confirmed! Wallet updated to ₹${res.session.balance}.`, true);
+      } else if (manual) {
+        showInlineFeedback(walletFeedback, `Payment status: ${res.status || 'PENDING'}. Complete payment and tap Verify again.`, false);
+      }
+    } finally {
+      depositPollInFlight = false;
+    }
+  }
+
+  function startDepositPolling() {
+    stopDepositPolling();
+    if (!pendingOrderId) return;
+    depositPollTimer = window.setInterval(() => {
+      if (!pendingOrderId) {
+        stopDepositPolling();
+        return;
+      }
+      depositPollAttempts += 1;
+      if (depositPollAttempts > MAX_DEPOSIT_POLL_ATTEMPTS) {
+        stopDepositPolling();
+        return;
+      }
+      checkPendingDepositOnce({ manual: false });
+    }, 4000);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && pendingOrderId) {
+      checkPendingDepositOnce({ manual: false });
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (pendingOrderId) {
+      checkPendingDepositOnce({ manual: false });
+    }
+  });
 
   // Profile Dialog elements
   const profileDialog = document.getElementById('dialog-profile');
@@ -306,6 +373,23 @@
     switchWalletTab(mode);
     renderWalletModal();
     walletDialog.showModal();
+    if (window.DaobeeStore.getConfig().paymentMode === 'rupayx') {
+      window.DaobeeStore.syncPendingDeposits().then((res) => {
+        if (res.ok && res.creditedCount > 0) {
+          stopDepositPolling();
+          pendingOrderId = '';
+          depositPendingBox.hidden = true;
+          syncAllSessionViews();
+          renderWalletModal();
+          clearLobbyError();
+          showInlineFeedback(
+            walletFeedback,
+            `Confirmed ${res.creditedCount} pending deposit(s) (+₹${res.creditedAmount})! Wallet: ₹${res.session.balance}.`,
+            true,
+          );
+        }
+      }).catch(() => {});
+    }
   }
 
   function openProfileModal() {
@@ -699,10 +783,11 @@
     if (res.mode === 'rupayx' && res.paymentUrl) {
       pendingOrderId = res.orderId;
       depositPaymentLink.href = res.paymentUrl;
-      depositPendingText.textContent = `Order ${res.orderId} created for ₹${Math.floor(amount)}. Complete payment on RuPayX, then click Verify.`;
+      depositPendingText.textContent = `Order ${res.orderId} created for ₹${Math.floor(amount)}. Complete payment on RuPayX — your wallet auto-updates once confirmed (or tap Verify).`;
       depositPendingBox.hidden = false;
+      startDepositPolling();
       window.open(res.paymentUrl, '_blank', 'noopener,noreferrer');
-      showInlineFeedback(walletFeedback, 'RuPayX payment link ready! Complete payment to credit your wallet.', true);
+      showInlineFeedback(walletFeedback, 'RuPayX payment link ready! Complete payment to auto-credit your wallet.', true);
       return;
     }
 
@@ -715,21 +800,7 @@
   btnVerifyDeposit.addEventListener('click', async () => {
     if (!pendingOrderId) return;
     walletFeedback.hidden = true;
-    const res = await window.DaobeeStore.verifyDepositOrder(pendingOrderId);
-    if (!res.ok) {
-      showInlineFeedback(walletFeedback, res.error, false);
-      return;
-    }
-    if (!res.paid) {
-      showInlineFeedback(walletFeedback, `Payment status: ${res.status || 'PENDING'}. Complete payment and tap Verify again.`, false);
-      return;
-    }
-    pendingOrderId = '';
-    depositPendingBox.hidden = true;
-    syncAllSessionViews();
-    renderWalletModal();
-    clearLobbyError();
-    showInlineFeedback(walletFeedback, `Payment confirmed! Wallet updated to ₹${res.session.balance}.`, true);
+    await checkPendingDepositOnce({ manual: true });
   });
 
   withdrawForm.addEventListener('submit', async (e) => {

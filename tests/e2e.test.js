@@ -418,6 +418,17 @@ async function run() {
     assert.strictEqual(verifyWebhookHmac(raw, sig, 'whsec_test'), true);
     assert.strictEqual(verifyWebhookHmac(raw, 'bad', 'whsec_test'), false);
 
+    // Pending deposit sync route + nested webhook order_id extraction
+    const syncRes = await p1.req('POST', '/api/wallet/sync-pending', {});
+    assert.strictEqual(syncRes.status, 200);
+    assert.strictEqual(syncRes.json.ok, true);
+
+    const nestedHook = await p1.req('POST', '/api/wallet/webhook', {
+      event: 'payin.success',
+      data: { order_id: 'nonexistent_order_check' },
+    });
+    assert.strictEqual(nestedHook.status, 404, 'Nested data.order_id must be extracted (not 400 Missing order_id)');
+
     // 7. Signup Player 2 & Real 2-Player WebSocket Matchmaking + WebRTC Signaling + 2x/₹0 Settlement
     const p2 = createClient(port);
     await p2.req('GET', '/');

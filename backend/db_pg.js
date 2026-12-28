@@ -611,6 +611,17 @@ function createPgDatabase(connectionString, dataDir) {
     return res.rows[0] || null;
   }
 
+  async function getPendingPaymentOrders(userId, limit = 5) {
+    if (!userId) return [];
+    await ready;
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(Number(limit) || 5)));
+    const res = await pool.query(
+      "SELECT * FROM payment_orders WHERE user_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT $2",
+      [String(userId), safeLimit],
+    );
+    return res.rows;
+  }
+
   async function markOrderPaidAndCreditAtomic({ orderId, userId, amount }) {
     return withTransaction(async (client) => {
       const orderRes = await client.query('SELECT * FROM payment_orders WHERE order_id = $1 FOR UPDATE', [
@@ -715,6 +726,7 @@ function createPgDatabase(connectionString, dataDir) {
     atomicWithdraw,
     createPaymentOrder,
     getPaymentOrder,
+    getPendingPaymentOrders,
     markOrderPaidAndCreditAtomic,
     atomicRequestWithdrawal,
     atomicConsumeFreeGame,

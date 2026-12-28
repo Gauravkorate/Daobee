@@ -427,7 +427,17 @@ function createAppServer(options = {}) {
         const params = new URLSearchParams(rawText);
         params.forEach((v, k) => { payload[k] = v; });
       }
-      const orderId = String(payload.order_id || payload.orderId || payload.result?.orderId || '').trim();
+      const orderId = String(
+        payload.order_id ||
+        payload.orderId ||
+        payload.data?.order_id ||
+        payload.data?.orderId ||
+        payload.result?.order_id ||
+        payload.result?.orderId ||
+        payload.out_trade_no ||
+        payload.merchant_order_id ||
+        '',
+      ).trim();
       if (!orderId) {
         sendJson(req, res, 400, { error: 'Missing order_id.' });
         return;
@@ -739,8 +749,9 @@ function createAppServer(options = {}) {
         const orderId = generateOrderId();
         const publicBase = String(
           process.env.PUBLIC_BASE_URL ||
+          (req.headers.host ? `${isHttpsRequest(req) ? 'https' : 'http'}://${req.headers.host}` : '') ||
           process.env.RENDER_EXTERNAL_URL ||
-          `http://${req.headers.host || `localhost:${port}`}`,
+          `http://localhost:${port}`,
         ).replace(/\/+$/, '');
         const redirectUrl = `${publicBase}/api/wallet/return?order_id=${encodeURIComponent(orderId)}`;
         const gwRes = await createRuPayXOrder({
@@ -820,6 +831,44 @@ function createAppServer(options = {}) {
       const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });
       await db.writeAudit(user.id, `rupayx_paid_${order.amount}`, ipKey);
       sendJson(req, res, 200, { paid: true, user: credited.profile });
+      return;
+    }
+
+    // POST /api/wallet/sync-pending (Reconciles up to 5 recent pending RuPayX orders for the user)
+    if (method === 'POST' && pathname === '/api/wallet/sync-pending') {
+      const rl = limiter.check(`wallet:${user.id}`, 30, 60 * 1000);
+      if (!rl.ok) {
+        sendJson(req, res, 429, { error: 'Too many wallet requests. Please wait a moment.' });
+        return;
+      }
+      const pending = await db.getPendingPaymentOrders(user.id, 5);
+      let creditedCount = 0;
+      let creditedAmount = 0;
+      if (isRuPayXConfigured() && pending.length > 0) {
+        for (const order of pending) {
+          const check = await checkRuPayXOrderStatus({ orderId: order.order_id });
+          const amountMatches = check.amount <= 0 || Math.floor(check.amount) === order.amount;
+          if (check.ok && check.paid && amountMatches) {
+            const resCredit = await db.markOrderPaidAndCreditAtomic({
+              orderId: order.order_id,
+              userId: user.id,
+              amount: order.amount,
+            });
+            if (resCredit.ok && !resCredit.idempotent) {
+              creditedCount += 1;
+              creditedAmount += order.amount;
+              await db.writeAudit(user.id, `rupayx_sync_paid_${order.amount}`, ipKey);
+            }
+          }
+        }
+      }
+      sendJson(req, res, 200, {
+        ok: true,
+        creditedCount,
+        creditedAmount,
+        pendingCount: Math.max(0, pending.length - creditedCount),
+        user: await db.getUserProfile(user.id),
+      });
       return;
     }
 

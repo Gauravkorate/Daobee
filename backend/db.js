@@ -564,6 +564,14 @@ function createDatabase(dataDir, options = {}) {
     return db.prepare('SELECT * FROM payment_orders WHERE order_id = ?').get(String(orderId)) || null;
   }
 
+  function getPendingPaymentOrders(userId, limit = 5) {
+    if (!userId) return [];
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(Number(limit) || 5)));
+    return db.prepare(
+      "SELECT * FROM payment_orders WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT ?",
+    ).all(String(userId), safeLimit);
+  }
+
   function markOrderPaidAndCreditAtomic({ orderId, userId, amount }) {
     return withTransaction(() => {
       const order = getPaymentOrder(orderId);
@@ -657,6 +665,7 @@ function createDatabase(dataDir, options = {}) {
     atomicWithdraw,
     createPaymentOrder,
     getPaymentOrder,
+    getPendingPaymentOrders,
     markOrderPaidAndCreditAtomic,
     atomicRequestWithdrawal,
     atomicConsumeFreeGame,

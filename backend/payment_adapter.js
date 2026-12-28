@@ -186,6 +186,7 @@ async function checkRuPayXOrderStatus({ orderId }) {
 
     const rawStatus = String(
       data?.payment_status ||
+      data?.trade_status ||
       data?.result?.payment_status ||
       data?.result?.txnStatus ||
       data?.result?.status ||
@@ -194,7 +195,7 @@ async function checkRuPayXOrderStatus({ orderId }) {
       '',
     ).toUpperCase();
 
-    const paid = ['SUCCESS', 'COMPLETED', 'PAID', 'SETTLED'].includes(rawStatus);
+    const paid = ['SUCCESS', 'COMPLETED', 'PAID', 'SETTLED', 'SUCCESSFUL', 'CAPTURED'].includes(rawStatus);
     const amount = Number(data?.amount || data?.result?.amount || data?.data?.amount || 0);
 
     return {

@@ -225,6 +225,24 @@
     return { ok: true, paid: Boolean(res.data.paid), status: res.data.status || '', session: currentUser };
   }
 
+  async function syncPendingDeposits() {
+    const res = await apiFetch('/api/wallet/sync-pending', {
+      method: 'POST',
+      body: {},
+    });
+    if (!res.ok) {
+      return { ok: false, creditedCount: 0, creditedAmount: 0, pendingCount: 0, error: res.data?.error || 'Could not sync pending deposits.' };
+    }
+    if (res.data?.user) setSessionCache(res.data.user);
+    return {
+      ok: true,
+      creditedCount: Number(res.data.creditedCount) || 0,
+      creditedAmount: Number(res.data.creditedAmount) || 0,
+      pendingCount: Number(res.data.pendingCount) || 0,
+      session: currentUser,
+    };
+  }
+
   async function withdraw(amount, upiId) {
     const res = await apiFetch('/api/wallet/withdraw', {
       method: 'POST',
@@ -270,6 +288,7 @@
     disableMfa,
     deposit,
     verifyDepositOrder,
+    syncPendingDeposits,
     withdraw,
     updateAvatar,
   });
