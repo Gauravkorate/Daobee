@@ -90,6 +90,9 @@
       this.pendingIce = [];
       this.hasRemoteVideoStream = false;
       this.inPostMatchCall = false;
+      this.isInitiator = false;
+      this.makingOffer = false;
+      this.remoteVideoState = '';
 
       this.phase = 'idle'; // idle | matching | countdown | shouting | result
       this.tier = TIERS[50];
@@ -297,6 +300,9 @@
       this.elapsed = 0;
       this.lastTelemetrySentAt = 0;
       this.hasRemoteVideoStream = false;
+      this.remoteVideoState = '';
+      this.isInitiator = false;
+      this.makingOffer = false;
       this.phase = 'matching';
 
       this.el.remoteVideo.hidden = true;
@@ -510,6 +516,12 @@
         this.setupAudioAnalyser(stream);
       }
 
+      if (this.peerConnection) {
+        stream.getTracks().forEach((track) => {
+          this.syncTrackToPeerConnection(track);
+        });
+      }
+
       this.setMediaPermissionNote('');
       this.syncMediaControlButtons();
     }
@@ -637,12 +649,36 @@
     }
 
     /* ---------- WebRTC Face-to-Face Video Call ---------- */
+    playRemoteVideo() {
+      const vid = this.el.remoteVideo;
+      if (!vid || typeof vid.play !== 'function') return;
+      const p = vid.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          // Autoplay fallback: if browser blocks unmuted playback before tap,
+          // mute audio temporarily so the opponent's live video ALWAYS renders.
+          if (!vid.muted) {
+            vid.muted = true;
+            vid.play?.().catch(() => {});
+          }
+        });
+      }
+    }
+
+    serializeDescription(desc) {
+      return desc ? { type: desc.type, sdp: desc.sdp } : null;
+    }
+
     createPeerConnection({ preservePendingIce = false } = {}) {
       const savedIce = preservePendingIce ? [...this.pendingIce] : [];
       const savedPostCall = this.inPostMatchCall;
+      const savedInitiator = this.isInitiator;
+      const savedState = this.remoteVideoState;
       this.closePeerConnection();
       this.pendingIce = savedIce;
       this.inPostMatchCall = savedPostCall;
+      this.isInitiator = savedInitiator;
+      this.remoteVideoState = savedState || 'connecting';
 
       const iceServers = window.DaobeeStore.getConfig().iceServers || [
         { urls: 'stun:stun.l.google.com:19302' },
@@ -660,7 +696,27 @@
 
       pc.addEventListener('icecandidate', (event) => {
         if (event.candidate) {
-          this.sendWs({ type: 'webrtc_ice', payload: event.candidate });
+          const payload = typeof event.candidate.toJSON === 'function' ? event.candidate.toJSON() : event.candidate;
+          this.sendWs({ type: 'webrtc_ice', payload });
+        }
+      });
+
+      pc.addEventListener('iceconnectionstatechange', () => {
+        if (this.peerConnection !== pc) return;
+        const st = pc.iceConnectionState;
+        if (st === 'connected' || st === 'completed') {
+          if (!this.hasRemoteVideoStream) this.remoteVideoState = 'audio-only';
+        } else if (st === 'failed') {
+          this.remoteVideoState = 'failed';
+          if (this.isInitiator && !pc.__iceRestarted) {
+            pc.__iceRestarted = true;
+            this.makingOffer = true;
+            pc.createOffer({ iceRestart: true, offerToReceiveAudio: true, offerToReceiveVideo: true })
+              .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+              .then((offer) => this.sendWs({ type: 'webrtc_offer', payload: this.serializeDescription(offer) }))
+              .catch(() => {})
+              .finally(() => { this.makingOffer = false; });
+          }
         }
       });
 
@@ -686,8 +742,21 @@
             this.el.remoteVideo.hidden = false;
             this.el.remoteCanvas.hidden = true;
             this.hasRemoteVideoStream = true;
+            this.remoteVideoState = 'connected';
           }
-          this.el.remoteVideo.play?.().catch(() => {});
+          this.playRemoteVideo();
+        }
+
+        if (event.track && typeof event.track.addEventListener === 'function') {
+          event.track.addEventListener('unmute', () => {
+            if (event.track.kind === 'video' && this.el.remoteVideo) {
+              this.el.remoteVideo.hidden = false;
+              this.el.remoteCanvas.hidden = true;
+              this.hasRemoteVideoStream = true;
+              this.remoteVideoState = 'connected';
+            }
+            this.playRemoteVideo();
+          });
         }
       });
 
@@ -705,12 +774,15 @@
     async startWebRtcOffer() {
       if (typeof RTCPeerConnection === 'undefined') return;
       try {
-        const pc = this.createPeerConnection({ preservePendingIce: true });
+        const pc = this.ensurePeerConnection();
+        this.makingOffer = true;
         const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
         await pc.setLocalDescription(offer);
-        this.sendWs({ type: 'webrtc_offer', payload: offer });
+        this.sendWs({ type: 'webrtc_offer', payload: this.serializeDescription(offer) });
       } catch {
         // Fallback canvas remains visible if WebRTC fails
+      } finally {
+        this.makingOffer = false;
       }
     }
 
@@ -718,11 +790,26 @@
       if (typeof RTCPeerConnection === 'undefined') return;
       try {
         const pc = this.ensurePeerConnection();
+        const polite = !this.isInitiator;
+        const offerCollision = this.makingOffer || pc.signalingState !== 'stable';
+        if (offerCollision) {
+          if (!polite) return;
+          await pc.setLocalDescription({ type: 'rollback' });
+        }
+
         await pc.setRemoteDescription(offer);
+        if (this.mediaStream) {
+          const senders = pc.getSenders();
+          this.mediaStream.getTracks().forEach((track) => {
+            if (!senders.some((s) => s.track && s.track.id === track.id)) {
+              pc.addTrack(track, this.mediaStream);
+            }
+          });
+        }
         await this.flushPendingIce(pc);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-        this.sendWs({ type: 'webrtc_answer', payload: answer });
+        this.sendWs({ type: 'webrtc_answer', payload: this.serializeDescription(answer) });
       } catch {
         // ignore
       }
@@ -767,6 +854,8 @@
       this.remoteStream = null;
       this.hasRemoteVideoStream = false;
       this.inPostMatchCall = false;
+      this.makingOffer = false;
+      this.remoteVideoState = '';
       if (this.peerConnection) {
         try {
           this.peerConnection.close();
@@ -810,6 +899,8 @@
           this.phase = 'countdown';
           this.tier = msg.tier || this.tier;
           this.opponent = msg.opponent || this.opponent;
+          this.isInitiator = Boolean(msg.initiator);
+          this.remoteVideoState = msg.isBot ? '' : 'connecting';
           this.el.remoteName.textContent = `${this.opponent.name} (Lv. ${this.opponent.level || 1})`;
           this.el.battleStatus.textContent = msg.isBot ? 'Matched with AI Practice Bot' : 'Live 1v1 Video Call Connected';
           this.el.countdownMatchLabel.textContent = `Matched with ${this.opponent.name} · ₹${this.tier.amount} Room`;
@@ -1209,6 +1300,21 @@
       ctx.arc(cx - 15, cy - 8 + bob, 4.5, 0, Math.PI * 2);
       ctx.arc(cx + 15, cy - 8 + bob, 4.5, 0, Math.PI * 2);
       ctx.fill();
+
+      if (!this.opponent?.isBot && this.remoteVideoState) {
+        const labels = {
+          connecting: 'Connecting live video...',
+          'audio-only': 'Connected · Opponent camera is OFF',
+          failed: 'Direct video blocked by network — TURN relay needed',
+        };
+        const statusText = labels[this.remoteVideoState];
+        if (statusText) {
+          ctx.fillStyle = this.remoteVideoState === 'failed' ? '#ffd452' : 'rgba(226, 232, 240, 0.85)';
+          ctx.font = '600 12px "Space Grotesk", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(statusText, cx, h - 68);
+        }
+      }
     }
 
     renderResultOverlay(summary) {

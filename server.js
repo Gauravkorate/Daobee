@@ -128,18 +128,44 @@ function createAppServer(options = {}) {
     allowedOrigins.add(process.env.RENDER_EXTERNAL_URL.trim().replace(/\/+$/, ''));
   }
 
-  let iceServers = [
+  const defaultIceServers = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
   ];
+  let staticIceServers = defaultIceServers;
   if (process.env.ICE_SERVERS_JSON) {
     try {
       const parsed = JSON.parse(process.env.ICE_SERVERS_JSON);
-      if (Array.isArray(parsed)) iceServers = parsed;
+      if (Array.isArray(parsed)) staticIceServers = parsed;
     } catch {
       // keep defaults
     }
+  }
+  const meteredDomain = String(process.env.METERED_TURN_DOMAIN || '').trim().toLowerCase();
+  const meteredApiKey = String(process.env.METERED_TURN_API_KEY || '').trim();
+  const meteredAllowed = /^[a-z0-9-]+\.metered\.live$/.test(meteredDomain) && meteredApiKey.length > 0;
+  let cachedIceServers = null;
+  let cachedIceExpiresAt = 0;
+
+  async function resolveIceServers() {
+    if (!meteredAllowed) return staticIceServers;
+    if (cachedIceServers && Date.now() < cachedIceExpiresAt) return cachedIceServers;
+    try {
+      const url = `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) {
+        const list = await res.json();
+        if (Array.isArray(list) && list.length > 0) {
+          cachedIceServers = [...defaultIceServers, ...list];
+          cachedIceExpiresAt = Date.now() + 5 * 60 * 1000;
+          return cachedIceServers;
+        }
+      }
+    } catch {
+      // fallback to STUN/static ICE servers
+    }
+    return staticIceServers;
   }
 
   const secret = loadOrCreateSecret(dataDir);
@@ -349,6 +375,7 @@ function createAppServer(options = {}) {
     // GET /api/config
     if (method === 'GET' && pathname === '/api/config') {
       const csrfCookie = ensureCsrfCookieHeader(req);
+      const iceServers = await resolveIceServers();
       sendJson(
         req,
         res,
