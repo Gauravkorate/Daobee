@@ -179,11 +179,17 @@
       return false;
     }
 
+    syncRemoteAudioMute() {
+      if (!this.el.remoteVideo) return;
+      // Auto-mute opponent speaker audio strictly during the active shout window
+      // so speaker bleed never contaminates the player's mic or triggers multi-voice anti-cheat.
+      this.el.remoteVideo.muted = Boolean(this.muted || this.phase === 'shouting');
+      this.el.remoteVideo.volume = 1;
+    }
+
     setMuted(muted) {
       this.muted = Boolean(muted);
-      if (this.el.remoteVideo) {
-        this.el.remoteVideo.muted = this.muted;
-      }
+      this.syncRemoteAudioMute();
     }
 
     setDemoShout(active) {
@@ -356,6 +362,7 @@
     continueTalking() {
       if (!this.inPostMatchCall) return;
       this.setOverlay('none');
+      this.syncRemoteAudioMute();
       this.el.battleStatus.textContent = 'Post-Match Call Live · End call manually anytime';
       this.el.battleTimer.textContent = 'LIVE';
       this.syncPostCallControls();
@@ -673,8 +680,7 @@
           if (this.el.remoteVideo.srcObject !== targetStream) {
             this.el.remoteVideo.srcObject = targetStream;
           }
-          this.el.remoteVideo.muted = Boolean(this.muted);
-          this.el.remoteVideo.volume = 1;
+          this.syncRemoteAudioMute();
           const hasVideo = event.track.kind === 'video' || targetStream.getVideoTracks().length > 0;
           if (hasVideo) {
             this.el.remoteVideo.hidden = false;
@@ -807,6 +813,7 @@
           this.el.remoteName.textContent = `${this.opponent.name} (Lv. ${this.opponent.level || 1})`;
           this.el.battleStatus.textContent = msg.isBot ? 'Matched with AI Practice Bot' : 'Live 1v1 Video Call Connected';
           this.el.countdownMatchLabel.textContent = `Matched with ${this.opponent.name} · ₹${this.tier.amount} Room`;
+          this.syncRemoteAudioMute();
           this.playCue(523.25, 0.14, 'triangle', 0.08, 659.25);
           this.setOverlay('countdown');
 
@@ -836,7 +843,8 @@
           this.lastTelemetrySentAt = 0;
           this.remainingTime = Number(msg.durationSec) || this.tier.duration;
           this.setOverlay('none');
-          this.el.battleStatus.textContent = 'SHOUT NOW! (1 VOICE ONLY)';
+          this.syncRemoteAudioMute();
+          this.el.battleStatus.textContent = 'SHOUT NOW! (1 VOICE · Opponent audio muted for clean score)';
           break;
 
         case 'timer_tick':
@@ -887,6 +895,7 @@
             this.inPostMatchCall = false;
             this.closePeerConnection();
           }
+          this.syncRemoteAudioMute();
           if (msg.profile) this.callbacks.onProfileUpdate?.(msg.profile);
 
           if (msg.cheated) {
