@@ -378,7 +378,8 @@ function createAppServer(options = {}) {
         const order = await db.getPaymentOrder(orderId);
         if (order && order.status === 'pending') {
           const statusRes = await checkRuPayXOrderStatus({ orderId });
-          if (statusRes.ok && statusRes.paid) {
+          const amountMatches = statusRes.amount <= 0 || Math.floor(statusRes.amount) === order.amount;
+          if (statusRes.ok && statusRes.paid && amountMatches) {
             await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
             await db.writeAudit(order.user_id, `rupayx_paid_${order.amount}`, ipKey);
           }
@@ -412,7 +413,8 @@ function createAppServer(options = {}) {
       if (isRuPayXConfigured()) {
         // Always verify server-to-server with RuPayX before crediting real money
         const check = await checkRuPayXOrderStatus({ orderId });
-        if (check.ok && check.paid) {
+        const amountMatches = check.amount <= 0 || Math.floor(check.amount) === order.amount;
+        if (check.ok && check.paid && amountMatches) {
           await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
           await db.writeAudit(order.user_id, `rupayx_webhook_paid_${order.amount}`, ipKey);
         }
@@ -781,6 +783,11 @@ function createAppServer(options = {}) {
       }
       if (!check.paid) {
         sendJson(req, res, 200, { paid: false, status: check.rawStatus || 'PENDING', user: await db.getUserProfile(user.id) });
+        return;
+      }
+      if (check.amount > 0 && Math.floor(check.amount) !== order.amount) {
+        await db.writeAudit(user.id, `rupayx_amount_mismatch_${order.amount}`, ipKey);
+        sendJson(req, res, 400, { error: 'Payment amount mismatch detected. Contact support.' });
         return;
       }
       const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });

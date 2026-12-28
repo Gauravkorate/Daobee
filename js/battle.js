@@ -181,6 +181,9 @@
 
     setMuted(muted) {
       this.muted = Boolean(muted);
+      if (this.el.remoteVideo) {
+        this.el.remoteVideo.muted = this.muted;
+      }
     }
 
     setDemoShout(active) {
@@ -670,6 +673,8 @@
           if (this.el.remoteVideo.srcObject !== targetStream) {
             this.el.remoteVideo.srcObject = targetStream;
           }
+          this.el.remoteVideo.muted = Boolean(this.muted);
+          this.el.remoteVideo.volume = 1;
           const hasVideo = event.track.kind === 'video' || targetStream.getVideoTracks().length > 0;
           if (hasVideo) {
             this.el.remoteVideo.hidden = false;

@@ -377,7 +377,7 @@
 
       <div id="lobby-alert" class="form-alert lobby-alert" role="alert" hidden>
         <span id="lobby-alert-text"></span>
-        <button type="button" id="btn-alert-deposit" class="link-btn">Deposit Now (Min ₹100)</button>
+        <button type="button" id="btn-alert-deposit" class="link-btn">Deposit Now</button>
       </div>
 
       <!-- FREE DAILY PLAY BANNER (6 GAMES / DAY) -->
@@ -693,14 +693,13 @@
         <span class="wallet-banner-label">Available Balance</span>
         <strong id="wallet-modal-balance" class="wallet-banner-amount text-gold">₹0</strong>
       </div>
-      <span class="wallet-limits-pill">Min Deposit ₹100 · Min Withdraw ₹240 (6% fee)</span>
     </div>
 
     <div class="auth-tabs wallet-tabs" role="tablist" aria-label="Wallet action">
       <button type="button" role="tab" id="tab-deposit" class="auth-tab" aria-selected="true"
-        aria-controls="panel-deposit" tabindex="0">Deposit (Min ₹100)</button>
+        aria-controls="panel-deposit" tabindex="0">Deposit</button>
       <button type="button" role="tab" id="tab-withdraw" class="auth-tab" aria-selected="false"
-        aria-controls="panel-withdraw" tabindex="-1">Withdraw (Min ₹240)</button>
+        aria-controls="panel-withdraw" tabindex="-1">Withdraw</button>
     </div>
 
     <div id="wallet-feedback" class="wallet-feedback" role="status" hidden></div>
@@ -717,7 +716,7 @@
 
         <div class="field">
           <label for="deposit-amount">Deposit Amount (₹)</label>
-          <span id="deposit-amount-hint" class="hint">Minimum deposit is ₹100 to unlock shout battles</span>
+          <span id="deposit-amount-hint" class="hint">Enter the amount you want to add to your wallet</span>
           <input type="number" id="deposit-amount" name="depositAmount" min="100" step="1" value="100" required
             aria-describedby="deposit-amount-hint" data-error="deposit-amount-error">
           <div id="deposit-amount-error" class="error-msg">
@@ -751,7 +750,7 @@
       <form id="withdraw-form" class="auth-form" novalidate>
         <div class="field">
           <label for="withdraw-amount">Withdraw Amount (₹)</label>
-          <span id="withdraw-amount-hint" class="hint">Minimum ₹240 · No maximum limit · 6% service charge · Credited in 24 hrs</span>
+          <span id="withdraw-amount-hint" class="hint">6% service charge · Credited to your bank/UPI in 24 hrs</span>
           <input type="number" id="withdraw-amount" name="withdrawAmount" min="240" step="1" value="240"
             required aria-describedby="withdraw-amount-hint" data-error="withdraw-amount-error">
           <div id="withdraw-amount-error" class="error-msg">

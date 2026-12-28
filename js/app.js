@@ -229,7 +229,7 @@
     if (txs.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'tx-empty';
-      empty.textContent = 'No wallet activity yet. Deposit at least ₹100 to start playing.';
+      empty.textContent = 'No wallet activity yet. Deposit funds to start playing.';
       walletTxList.appendChild(empty);
       return;
     }
@@ -431,11 +431,11 @@
     const stake = Number(tierAmount);
     if (stake === 0) {
       if ((session.freeGamesRemaining ?? 6) <= 0) {
-        showLobbyError('Daily limit reached (6/6 free games used today). Come back tomorrow or deposit ₹100+ to play cash rooms!', true);
+        showLobbyError('Daily limit reached (6/6 free games used today). Come back tomorrow or deposit funds to play cash rooms!', true);
         return;
       }
     } else if (session.balance < stake) {
-      showLobbyError(`Insufficient balance (₹${session.balance}). Deposit at least ₹100 in your Wallet to play.`, true);
+      showLobbyError(`Insufficient balance (₹${session.balance}). Deposit funds in your Wallet to play.`, true);
       return;
     }
 
@@ -665,7 +665,7 @@
     const gross = Math.floor(Number(withdrawAmountInput.value) || 0);
     const feePct = window.DaobeeStore.WITHDRAW_FEE_PCT || 6;
     if (gross < 240) {
-      withdrawFeeSummary.textContent = 'Minimum withdrawal is ₹240 · 6% service charge · Credited within 24 hrs.';
+      withdrawFeeSummary.textContent = '6% service charge · Credited to your bank/UPI within 24 hrs.';
       return;
     }
     const fee = Math.round((gross * feePct) / 100);
@@ -906,12 +906,12 @@
     if (activeTierAmount === 0) {
       if ((session.freeGamesRemaining ?? 6) <= 0) {
         navigateTo('lobby');
-        showLobbyError('Daily limit reached (6/6 free games used today). Come back tomorrow or deposit ₹100+ to play cash rooms!', true);
+        showLobbyError('Daily limit reached (6/6 free games used today). Come back tomorrow or deposit funds to play cash rooms!', true);
         return;
       }
     } else if (session.balance < activeTierAmount) {
       navigateTo('lobby');
-      showLobbyError(`Insufficient balance (₹${session?.balance ?? 0}). Deposit at least ₹100 in your Wallet to play.`, true);
+      showLobbyError(`Insufficient balance (₹${session?.balance ?? 0}). Deposit funds in your Wallet to play.`, true);
       return;
     }
     battleInstance?.startMatch(activeTierAmount, session);

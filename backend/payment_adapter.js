@@ -186,11 +186,10 @@ async function checkRuPayXOrderStatus({ orderId }) {
       data?.result?.txnStatus ||
       data?.result?.status ||
       data?.data?.status ||
-      data?.status ||
       '',
     ).toUpperCase();
 
-    const paid = ['SUCCESS', 'COMPLETED', 'PAID', 'TRUE'].includes(rawStatus);
+    const paid = ['SUCCESS', 'COMPLETED', 'PAID'].includes(rawStatus);
     const amount = Number(data?.result?.amount || data?.data?.amount || data?.amount || 0);
 
     return {
