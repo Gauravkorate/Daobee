@@ -919,6 +919,10 @@
           this.callbacks.onRoomCounts?.(msg.counts);
           break;
 
+        case 'wallet_updated':
+          this.callbacks.onWalletUpdated?.(msg);
+          break;
+
         case 'queue_joined':
           this.el.matchingStatusText.textContent = `In ₹${msg.tier.amount} queue (${msg.queueSize} waiting). Tap "Match AI Challenger" anytime to practice solo.`;
           break;

@@ -380,6 +380,11 @@ function createAppServer(options = {}) {
     await db.ready;
 
     const checkProviderOrderStatus = (order) => checkUpiGatewayOrderStatus({ orderId: order.order_id });
+    const pushWalletUpdate = (profile, extra = {}) => {
+      if (profile?.id) {
+        matchmaker.notifyUser(profile.id, { type: 'wallet_updated', profile, ...extra });
+      }
+    };
 
     // GET /api/config
     if (method === 'GET' && pathname === '/api/config') {
@@ -416,7 +421,10 @@ function createAppServer(options = {}) {
           const statusRes = await checkProviderOrderStatus(order);
           const amountMatches = statusRes.amount <= 0 || Math.floor(statusRes.amount) === order.amount;
           if (statusRes.ok && statusRes.paid && amountMatches) {
-            await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+            const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+            if (credited.ok && !credited.idempotent) {
+              pushWalletUpdate(credited.profile, { creditedAmount: order.amount, reason: 'deposit' });
+            }
             await db.writeAudit(order.user_id, `${order.provider}_paid_${order.amount}`, ipKey);
           }
         }
@@ -471,7 +479,10 @@ function createAppServer(options = {}) {
         const check = await checkProviderOrderStatus(order);
         const amountMatches = check.amount <= 0 || Math.floor(check.amount) === order.amount;
         if (check.ok && check.paid && amountMatches) {
-          await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+          const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: order.user_id, amount: order.amount });
+          if (credited.ok && !credited.idempotent) {
+            pushWalletUpdate(credited.profile, { creditedAmount: order.amount, reason: 'deposit' });
+          }
           await db.writeAudit(order.user_id, `${order.provider}_webhook_paid_${order.amount}`, ipKey);
         }
       }
@@ -792,6 +803,10 @@ function createAppServer(options = {}) {
           sendJson(req, res, 400, { error: resCredit.error });
           return;
         }
+        if (!resCredit.idempotent) {
+          const order = await db.getPaymentOrder(orderId);
+          pushWalletUpdate(resCredit.profile, { creditedAmount: order?.amount || 0, reason: 'deposit' });
+        }
         await db.writeAudit(null, 'admin_dep_approved', ipKey);
         sendJson(req, res, 200, { ok: true, idempotent: Boolean(resCredit.idempotent) });
         return;
@@ -851,6 +866,7 @@ function createAppServer(options = {}) {
           sendJson(req, res, 400, { error: wdRes.error });
           return;
         }
+        pushWalletUpdate(wdRes.profile, { creditedAmount: wdRes.refundedAmount, reason: 'withdrawal_refund' });
         await db.writeAudit(null, 'admin_wd_reject', ipKey);
         sendJson(req, res, 200, { ok: true, refundedAmount: wdRes.refundedAmount });
         return;
@@ -1038,6 +1054,9 @@ function createAppServer(options = {}) {
         return;
       }
       const credited = await db.markOrderPaidAndCreditAtomic({ orderId, userId: user.id, amount: order.amount });
+      if (credited.ok && !credited.idempotent) {
+        pushWalletUpdate(credited.profile, { creditedAmount: order.amount, reason: 'deposit' });
+      }
       await db.writeAudit(user.id, `${order.provider}_paid_${order.amount}`, ipKey);
       sendJson(req, res, 200, { paid: true, user: credited.profile });
       return;
@@ -1066,6 +1085,7 @@ function createAppServer(options = {}) {
             if (resCredit.ok && !resCredit.idempotent) {
               creditedCount += 1;
               creditedAmount += order.amount;
+              pushWalletUpdate(resCredit.profile, { creditedAmount: order.amount, reason: 'deposit' });
               await db.writeAudit(user.id, `${order.provider}_sync_paid_${order.amount}`, ipKey);
             }
           }

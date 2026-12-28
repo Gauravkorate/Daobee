@@ -457,9 +457,14 @@ async function run() {
     assert.strictEqual(depList.json.deposits.length, 2, 'Both pending deposits listed');
     assert.strictEqual(depList.json.summary.pendingAmountTotal, 350);
 
+    const wsRej = await pRej.connectWs();
     const appDep1 = await adminClient.req('POST', '/api/admin/deposits/approve', { orderId: 'DAOBEE_DEP_TEST1' });
     assert.strictEqual(appDep1.status, 200);
     assert.strictEqual(appDep1.json.idempotent, false);
+    const livePush = await wsRej.waitFor((m) => m.type === 'wallet_updated');
+    assert.strictEqual(livePush.creditedAmount, 150, 'Real-time WS wallet_updated pushed immediately');
+    assert.strictEqual(livePush.profile.balance, 390, 'WS push carries updated ₹390 balance');
+    wsRej.close();
     const appDep1Again = await adminClient.req('POST', '/api/admin/deposits/approve', { orderId: 'DAOBEE_DEP_TEST1' });
     assert.strictEqual(appDep1Again.json.idempotent, true, 'Duplicate approval is idempotent');
     const rejDep2 = await adminClient.req('POST', '/api/admin/deposits/reject', { orderId: 'DAOBEE_DEP_TEST2' });

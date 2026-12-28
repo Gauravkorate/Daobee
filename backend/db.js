@@ -724,7 +724,7 @@ function createDatabase(dataDir, options = {}) {
         INSERT INTO transactions (id, user_id, type, amount, label, ref_id, created_at)
         VALUES (?, ?, 'credit', ?, ?, ?, ?)
       `).run(newId(), row.user_id, gross, `Withdrawal Refunded (${row.id})`, `refund_${row.id}`, new Date().toISOString());
-      return { ok: true, refundedAmount: gross };
+      return { ok: true, refundedAmount: gross, userId: row.user_id, profile: getUserProfile(row.user_id) };
     });
   }
 

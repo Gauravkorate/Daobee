@@ -116,7 +116,7 @@
   let depositPollTimer = null;
   let depositPollAttempts = 0;
   let depositPollInFlight = false;
-  const MAX_DEPOSIT_POLL_ATTEMPTS = 45;
+  const MAX_DEPOSIT_POLL_ATTEMPTS = 90;
 
   function stopDepositPolling() {
     if (depositPollTimer !== null) {
@@ -169,7 +169,7 @@
         return;
       }
       checkPendingDepositOnce({ manual: false });
-    }, 4000);
+    }, 2000);
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -406,6 +406,23 @@
       onProfileUpdate: (profile) => {
         window.DaobeeStore.setSessionCache(profile);
         syncAllSessionViews();
+      },
+      onWalletUpdated: (msg) => {
+        if (!msg?.profile) return;
+        window.DaobeeStore.setSessionCache(msg.profile);
+        stopDepositPolling();
+        pendingOrderId = '';
+        if (depositPendingBox) depositPendingBox.hidden = true;
+        syncAllSessionViews();
+        clearLobbyError();
+        if (walletDialog.open) {
+          renderWalletModal();
+          const amt = Number(msg.creditedAmount) || 0;
+          const label = amt > 0
+            ? `Payment confirmed! +₹${amt} added · Wallet: ₹${msg.profile.balance}.`
+            : `Wallet updated to ₹${msg.profile.balance}.`;
+          showInlineFeedback(walletFeedback, label, true);
+        }
       },
       onInsufficientBalance: (msg) => {
         navigateTo('lobby');

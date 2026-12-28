@@ -825,9 +825,15 @@ function createMatchmaker({ db, options = {} }) {
     });
   }
 
+  function notifyUser(userId, payload) {
+    const ws = userToSocket.get(String(userId));
+    if (ws) ws.send(payload);
+  }
+
   return {
     handleConnection,
     getRoomCounts,
+    notifyUser,
   };
 }
 

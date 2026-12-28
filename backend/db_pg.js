@@ -807,7 +807,7 @@ function createPgDatabase(connectionString, dataDir) {
          VALUES ($1, $2, 'credit', $3, $4, $5, $6)`,
         [newId(), row.user_id, gross, `Withdrawal Refunded (${row.id})`, `refund_${row.id}`, new Date().toISOString()],
       );
-      return { ok: true, refundedAmount: gross };
+      return { ok: true, refundedAmount: gross, userId: row.user_id, profile: await queryUserProfile(client, row.user_id) };
     });
   }
 
