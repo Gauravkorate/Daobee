@@ -786,7 +786,7 @@
     if (res.mode === 'upi_gateway' && res.paymentUrl) {
       pendingOrderId = res.orderId;
       depositPaymentLink.href = res.paymentUrl;
-      depositPendingText.textContent = `Order ${res.orderId} created for ₹${Math.floor(amount)}. Complete payment on UPI Gateway — your wallet auto-updates once confirmed (or tap Verify).`;
+      depositPendingText.textContent = `Order ${res.orderId} (₹${Math.floor(amount)}) ready. If your UPI app says "out of limit", copy the UPI ID on the payment page and pay directly inside GPay/PhonePe.`;
       depositPendingBox.hidden = false;
       startDepositPolling();
       window.open(res.paymentUrl, '_blank', 'noopener,noreferrer');
@@ -1054,6 +1054,15 @@
       if (initialHash !== '#daobee') {
         window.history.replaceState({ view: 'daobee' }, '', '#daobee');
       }
+    }
+
+    if (window.DaobeeStore.getSession() && window.DaobeeStore.getConfig().paymentMode === 'upi_gateway') {
+      window.DaobeeStore.syncPendingDeposits().then((res) => {
+        if (res.ok && res.creditedCount > 0) {
+          syncAllSessionViews();
+          if (walletDialog.open) renderWalletModal();
+        }
+      }).catch(() => {});
     }
   }
 
