@@ -9,6 +9,7 @@
  *  - Strict CSP, anti-clickjacking, nosniff, CORS allow-list, allow-listed static assets
  */
 
+const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -85,6 +86,8 @@ const { createMatchmaker, TIERS } = require('./backend/matchmaker');
 
 const ROOT = __dirname;
 const PUBLIC_DIRS = ['css', 'js', 'assets'];
+const ADMIN_COOKIE = 'daobee_admin';
+const ADMIN_TTL_SECONDS = 12 * 60 * 60;
 const MAX_JSON_BODY = 256 * 1024; // 256 KB max JSON body (avatars are <= 120 KB)
 const UUID_JPG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i;
 
@@ -319,12 +322,13 @@ function createAppServer(options = {}) {
     }
     if (pathname.includes('\0') || pathname.includes('\\')) return null;
     if (pathname === '/' || pathname === '/index.html') pathname = '/index.html';
+    if (pathname === '/admin' || pathname === '/admin.html') pathname = '/admin.html';
 
     const segments = pathname.split('/').filter(Boolean);
     if (segments.some((s) => s === '..' || s.startsWith('.'))) return null;
 
-    const isIndex = pathname === '/index.html';
-    if (!isIndex && !PUBLIC_DIRS.includes(segments[0])) return null;
+    const isRootHtml = pathname === '/index.html' || pathname === '/admin.html';
+    if (!isRootHtml && !PUBLIC_DIRS.includes(segments[0])) return null;
 
     const ext = path.extname(pathname).toLowerCase();
     if (!MIME[ext]) return null;
@@ -664,6 +668,128 @@ function createAppServer(options = {}) {
     // POST /api/auth/logout
     if (method === 'POST' && pathname === '/api/auth/logout') {
       sendJson(req, res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(req) });
+      return;
+    }
+
+    // --- Password-protected Admin routes (ADMIN_PASSWORD env var) ---
+    const getAdminPassword = () => String(process.env.ADMIN_PASSWORD || '').trim();
+    const isAdminAuthenticated = () => {
+      const cookies = parseCookies(req.headers.cookie);
+      const token = cookies[ADMIN_COOKIE];
+      if (!token) return false;
+      const payload = verifyJwt(token, secret, 'admin');
+      return Boolean(payload && payload.sub === 'admin');
+    };
+    const verifyAdminPassword = (input) => {
+      const expected = getAdminPassword();
+      if (expected.length < 8 || typeof input !== 'string' || !input) return false;
+      const hA = crypto.createHash('sha256').update(input, 'utf8').digest();
+      const hB = crypto.createHash('sha256').update(expected, 'utf8').digest();
+      return crypto.timingSafeEqual(hA, hB);
+    };
+
+    if (method === 'GET' && pathname === '/api/admin/me') {
+      const csrfCookie = ensureCsrfCookieHeader(req);
+      sendJson(
+        req,
+        res,
+        200,
+        { configured: getAdminPassword().length >= 8, authenticated: isAdminAuthenticated() },
+        csrfCookie ? { 'Set-Cookie': csrfCookie } : {},
+      );
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/login') {
+      const rl = limiter.check(`admin_login:${ipKey}`, 10, 15 * 60 * 1000);
+      if (!rl.ok) {
+        sendJson(req, res, 429, { error: 'Too many admin login attempts. Wait 15 minutes.' }, { 'Retry-After': String(rl.retryAfterSec) });
+        return;
+      }
+      if (getAdminPassword().length < 8) {
+        sendJson(req, res, 503, { error: 'ADMIN_PASSWORD is not set (min 8 chars) on the server.' });
+        return;
+      }
+      if (!verifyAdminPassword(body.password)) {
+        await db.writeAudit(null, 'admin_login_failed', ipKey);
+        sendJson(req, res, 401, { error: 'Invalid admin password.' });
+        return;
+      }
+      const secure = isHttpsRequest(req);
+      const adminJwt = signJwt({ sub: 'admin', purpose: 'admin' }, secret, ADMIN_TTL_SECONDS);
+      const csrf = generateCsrfToken();
+      await db.writeAudit(null, 'admin_login_ok', ipKey);
+      sendJson(req, res, 200, { ok: true }, {
+        'Set-Cookie': [
+          buildCookie(ADMIN_COOKIE, adminJwt, { httpOnly: true, sameSite: 'Strict', secure, maxAge: ADMIN_TTL_SECONDS }),
+          buildCookie(CSRF_COOKIE, csrf, { httpOnly: false, sameSite: 'Strict', secure, maxAge: JWT_TTL_SECONDS }),
+        ],
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/logout') {
+      const secure = isHttpsRequest(req);
+      sendJson(req, res, 200, { ok: true }, {
+        'Set-Cookie': buildCookie(ADMIN_COOKIE, '', { httpOnly: true, sameSite: 'Strict', secure, maxAge: 0 }),
+      });
+      return;
+    }
+
+    if (pathname.startsWith('/api/admin/')) {
+      if (!isAdminAuthenticated()) {
+        sendJson(req, res, 401, { error: 'Admin login required.' });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/withdrawals') {
+        const parsedUrl = new URL(req.url || '/', `http://localhost:${port}`);
+        const status = String(parsedUrl.searchParams.get('status') || 'all');
+        const allRows = await db.listWithdrawalRequests('all', 200);
+        const withdrawals = status === 'all' ? allRows : allRows.filter((w) => w.status === status);
+        let pendingCount = 0;
+        let pendingNetTotal = 0;
+        let totalFeesEarned = 0;
+        for (const w of allRows) {
+          if (w.status === 'pending_24h') {
+            pendingCount += 1;
+            pendingNetTotal += w.netAmount;
+          }
+          if (w.status !== 'rejected') {
+            totalFeesEarned += w.feeAmount;
+          }
+        }
+        sendJson(req, res, 200, {
+          ok: true,
+          withdrawals,
+          summary: { pendingCount, pendingNetTotal, totalFeesEarned },
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/withdrawals/mark-paid') {
+        const wdRes = await db.markWithdrawalPaid(String(body.id || '').trim());
+        if (!wdRes.ok) {
+          sendJson(req, res, 400, { error: wdRes.error });
+          return;
+        }
+        await db.writeAudit(null, 'admin_wd_paid', ipKey);
+        sendJson(req, res, 200, { ok: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/withdrawals/reject') {
+        const wdRes = await db.rejectAndRefundWithdrawal(String(body.id || '').trim());
+        if (!wdRes.ok) {
+          sendJson(req, res, 400, { error: wdRes.error });
+          return;
+        }
+        await db.writeAudit(null, 'admin_wd_reject', ipKey);
+        sendJson(req, res, 200, { ok: true, refundedAmount: wdRes.refundedAmount });
+        return;
+      }
+
+      sendJson(req, res, 404, { error: 'Admin endpoint not found.' });
       return;
     }
 

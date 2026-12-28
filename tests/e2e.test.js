@@ -5,6 +5,7 @@ process.env.UPI_GATEWAY_BASE_URL = '';
 process.env.UPI_GATEWAY_API_KEY = '';
 process.env.UPI_GATEWAY_API_SECRET = '';
 process.env.DATABASE_URL = '';
+process.env.ADMIN_PASSWORD = 'TestAdmin#2026!';
 
 const assert = require('assert');
 const crypto = require('crypto');
@@ -413,6 +414,39 @@ async function run() {
     assert.strictEqual(wd1.json.withdrawal.feeAmount, 15, '6% of ₹250 = ₹15');
     assert.strictEqual(wd1.json.withdrawal.netAmount, 235, 'Net payout = ₹235');
     assert.strictEqual(wd1.json.withdrawal.eta, '24 hours');
+
+    // Admin Payout Panel (/admin + auth + mark-paid + reject & refund)
+    const adminClient = createClient(port);
+    const adminPage = await adminClient.req('GET', '/admin');
+    assert.strictEqual(adminPage.status, 200, '/admin page served');
+    assert.strictEqual((await adminClient.req('GET', '/api/admin/withdrawals')).status, 401, 'Admin API requires auth');
+    assert.strictEqual((await adminClient.req('POST', '/api/admin/login', { password: 'wrong' })).status, 401, 'Wrong admin password rejected');
+    const adminOk = await adminClient.req('POST', '/api/admin/login', { password: 'TestAdmin#2026!' });
+    assert.strictEqual(adminOk.status, 200, 'Correct admin password signs in');
+
+    const wdList = await adminClient.req('GET', '/api/admin/withdrawals?status=pending_24h');
+    assert.strictEqual(wdList.status, 200);
+    assert.strictEqual(wdList.json.withdrawals.length, 1);
+    assert.strictEqual(wdList.json.withdrawals[0].netAmount, 235);
+    assert.strictEqual(wdList.json.summary.pendingNetTotal, 235);
+
+    const markPaid = await adminClient.req('POST', '/api/admin/withdrawals/mark-paid', { id: wd1.json.withdrawal.id });
+    assert.strictEqual(markPaid.status, 200);
+    const afterPaid = await adminClient.req('GET', '/api/admin/withdrawals?status=paid');
+    assert.strictEqual(afterPaid.json.withdrawals.length, 1);
+
+    // Reject & refund test on a dedicated user so p1 balance remains 100 for matchmaking tests
+    const pRej = createClient(port);
+    await pRej.req('GET', '/');
+    await pRej.req('POST', '/api/auth/signup', { name: 'RejUser', email: 'rej@daobee.game', password: 'Strong#Pass9', ageConfirmed: true });
+    await pRej.req('POST', '/api/wallet/deposit', { amount: 240, method: 'UPI' });
+    const wd2 = await pRej.req('POST', '/api/wallet/withdraw', { amount: 240, upiId: 'rej@upi' });
+    assert.strictEqual(wd2.json.user.balance, 0, 'Balance dropped by ₹240');
+    const rejRes = await adminClient.req('POST', '/api/admin/withdrawals/reject', { id: wd2.json.withdrawal.id });
+    assert.strictEqual(rejRes.status, 200);
+    assert.strictEqual(rejRes.json.refundedAmount, 240);
+    const meAfterRej = await pRej.req('GET', '/api/auth/me');
+    assert.strictEqual(meAfterRej.json.user.balance, 240, 'Rejected withdrawal refunded full ₹240');
 
     // Webhook HMAC helper sanity check
     const raw = '{"event":"payment.captured"}';

@@ -694,6 +694,75 @@ function createPgDatabase(connectionString, dataDir) {
     });
   }
 
+  async function listWithdrawalRequests(status = 'all', limit = 100) {
+    await ready;
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
+    const allowed = ['pending_24h', 'paid', 'rejected'];
+    const filterStatus = allowed.includes(status) ? status : null;
+    const res = filterStatus
+      ? await pool.query(
+        `SELECT w.*, u.name AS user_name, u.email AS user_email
+         FROM withdrawal_requests w
+         LEFT JOIN users u ON u.id = w.user_id
+         WHERE w.status = $1
+         ORDER BY w.created_at DESC LIMIT $2`,
+        [filterStatus, safeLimit],
+      )
+      : await pool.query(
+        `SELECT w.*, u.name AS user_name, u.email AS user_email
+         FROM withdrawal_requests w
+         LEFT JOIN users u ON u.id = w.user_id
+         ORDER BY w.created_at DESC LIMIT $1`,
+        [safeLimit],
+      );
+    return res.rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      userName: r.user_name || 'Player',
+      userEmail: r.user_email || '',
+      grossAmount: Number(r.gross_amount) || 0,
+      feeAmount: Number(r.fee_amount) || 0,
+      netAmount: Number(r.net_amount) || 0,
+      upiId: r.upi_id,
+      status: r.status,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async function markWithdrawalPaid(withdrawalId) {
+    if (!withdrawalId) return { ok: false, error: 'Missing withdrawal ID.' };
+    await ready;
+    const res = await pool.query(
+      "UPDATE withdrawal_requests SET status = 'paid' WHERE id = $1 AND status = 'pending_24h'",
+      [String(withdrawalId)],
+    );
+    if (res.rowCount === 0) {
+      return { ok: false, error: 'Withdrawal not found or already processed.' };
+    }
+    return { ok: true, updated: true };
+  }
+
+  async function rejectAndRefundWithdrawal(withdrawalId) {
+    if (!withdrawalId) return { ok: false, error: 'Missing withdrawal ID.' };
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        "SELECT * FROM withdrawal_requests WHERE id = $1 AND status = 'pending_24h' FOR UPDATE",
+        [String(withdrawalId)],
+      );
+      const row = res.rows[0] || null;
+      if (!row) return { ok: false, error: 'Withdrawal not found or already processed.' };
+      const gross = Math.floor(Number(row.gross_amount) || 0);
+      await client.query("UPDATE withdrawal_requests SET status = 'rejected' WHERE id = $1", [row.id]);
+      await client.query('UPDATE users SET balance = balance + $1 WHERE id = $2', [gross, row.user_id]);
+      await client.query(
+        `INSERT INTO transactions (id, user_id, type, amount, label, ref_id, created_at)
+         VALUES ($1, $2, 'credit', $3, $4, $5, $6)`,
+        [newId(), row.user_id, gross, `Withdrawal Refunded (${row.id})`, `refund_${row.id}`, new Date().toISOString()],
+      );
+      return { ok: true, refundedAmount: gross };
+    });
+  }
+
   async function writeAudit(userId, event, ipHash = '') {
     await ready;
     await pool.query(
@@ -729,6 +798,9 @@ function createPgDatabase(connectionString, dataDir) {
     getPendingPaymentOrders,
     markOrderPaidAndCreditAtomic,
     atomicRequestWithdrawal,
+    listWithdrawalRequests,
+    markWithdrawalPaid,
+    rejectAndRefundWithdrawal,
     atomicConsumeFreeGame,
     atomicRefundFreeGame,
     atomicDeductEntry,

@@ -632,6 +632,62 @@ function createDatabase(dataDir, options = {}) {
     });
   }
 
+  function listWithdrawalRequests(status = 'all', limit = 100) {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
+    const allowed = ['pending_24h', 'paid', 'rejected'];
+    const filterStatus = allowed.includes(status) ? status : null;
+    const sql = filterStatus
+      ? `SELECT w.*, u.name AS user_name, u.email AS user_email
+         FROM withdrawal_requests w
+         LEFT JOIN users u ON u.id = w.user_id
+         WHERE w.status = ?
+         ORDER BY w.created_at DESC LIMIT ?`
+      : `SELECT w.*, u.name AS user_name, u.email AS user_email
+         FROM withdrawal_requests w
+         LEFT JOIN users u ON u.id = w.user_id
+         ORDER BY w.created_at DESC LIMIT ?`;
+    const rows = filterStatus
+      ? db.prepare(sql).all(filterStatus, safeLimit)
+      : db.prepare(sql).all(safeLimit);
+    return rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      userName: r.user_name || 'Player',
+      userEmail: r.user_email || '',
+      grossAmount: Number(r.gross_amount) || 0,
+      feeAmount: Number(r.fee_amount) || 0,
+      netAmount: Number(r.net_amount) || 0,
+      upiId: r.upi_id,
+      status: r.status,
+      createdAt: r.created_at,
+    }));
+  }
+
+  function markWithdrawalPaid(withdrawalId) {
+    if (!withdrawalId) return { ok: false, error: 'Missing withdrawal ID.' };
+    const info = db.prepare("UPDATE withdrawal_requests SET status = 'paid' WHERE id = ? AND status = 'pending_24h'").run(String(withdrawalId));
+    if (info.changes === 0) {
+      return { ok: false, error: 'Withdrawal not found or already processed.' };
+    }
+    return { ok: true, updated: true };
+  }
+
+  function rejectAndRefundWithdrawal(withdrawalId) {
+    if (!withdrawalId) return { ok: false, error: 'Missing withdrawal ID.' };
+    return withTransaction(() => {
+      const row = db.prepare("SELECT * FROM withdrawal_requests WHERE id = ? AND status = 'pending_24h'").get(String(withdrawalId));
+      if (!row) return { ok: false, error: 'Withdrawal not found or already processed.' };
+      const gross = Math.floor(Number(row.gross_amount) || 0);
+      db.prepare("UPDATE withdrawal_requests SET status = 'rejected' WHERE id = ?").run(row.id);
+      db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(gross, row.user_id);
+      db.prepare(`
+        INSERT INTO transactions (id, user_id, type, amount, label, ref_id, created_at)
+        VALUES (?, ?, 'credit', ?, ?, ?, ?)
+      `).run(newId(), row.user_id, gross, `Withdrawal Refunded (${row.id})`, `refund_${row.id}`, new Date().toISOString());
+      return { ok: true, refundedAmount: gross };
+    });
+  }
+
   function writeAudit(userId, event, ipHash = '') {
     db.prepare('INSERT INTO audit_logs (user_id, event, ip_hash, created_at) VALUES (?, ?, ?, ?)').run(
       userId || null,
@@ -668,6 +724,9 @@ function createDatabase(dataDir, options = {}) {
     getPendingPaymentOrders,
     markOrderPaidAndCreditAtomic,
     atomicRequestWithdrawal,
+    listWithdrawalRequests,
+    markWithdrawalPaid,
+    rejectAndRefundWithdrawal,
     atomicConsumeFreeGame,
     atomicRefundFreeGame,
     atomicDeductEntry,

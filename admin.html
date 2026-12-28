@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Daobee Admin — Payout Panel</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+
+<body>
+  <div class="ambient-backdrop" aria-hidden="true">
+    <div class="hex-grid"></div>
+    <div class="ambient-glow"></div>
+  </div>
+
+  <main class="admin-shell">
+    <!-- LOGIN CARD -->
+    <section id="admin-login-section" class="auth-card admin-login-card" aria-labelledby="admin-login-title">
+      <div class="brand-mark admin-brand">
+        <span class="brand-hex" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" fill="#182038" stroke="#ffb800" stroke-width="2.2" />
+            <ellipse cx="18" cy="19.5" rx="7.5" ry="5.5" fill="#ffb800" />
+            <path d="M14 15v9M18 14v11M22 15v9" stroke="#0b0e17" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </span>
+        <span class="brand-name">Daobee Admin</span>
+      </div>
+      <h1 id="admin-login-title" class="admin-title">Withdrawal Payouts</h1>
+      <p class="auth-subheading">Sign in with your <code>ADMIN_PASSWORD</code> to review and settle player withdrawals.</p>
+
+      <div id="admin-login-alert" class="form-alert" role="alert" hidden></div>
+
+      <form id="admin-login-form" class="auth-form">
+        <div class="field">
+          <label for="admin-password">Admin Password</label>
+          <input type="password" id="admin-password" autocomplete="current-password" required placeholder="Enter admin password">
+        </div>
+        <button type="submit" id="btn-admin-login" class="btn-primary btn-full">Sign In</button>
+      </form>
+    </section>
+
+    <!-- DASHBOARD -->
+    <section id="admin-dashboard" class="admin-dashboard" hidden>
+      <header class="topbar admin-topbar">
+        <div class="brand-mark">
+          <span class="brand-name">Daobee Admin</span>
+          <span class="level-pill">Payouts</span>
+        </div>
+        <div class="admin-header-actions">
+          <button type="button" id="btn-admin-refresh" class="btn-subtle">Refresh</button>
+          <button type="button" id="btn-admin-logout" class="btn-subtle">Sign Out</button>
+        </div>
+      </header>
+
+      <div id="admin-feedback" class="wallet-feedback" role="status" hidden></div>
+
+      <div class="admin-summary-grid">
+        <article class="admin-stat-card">
+          <span>Pending (24h)</span>
+          <strong id="stat-pending-count" class="text-gold">0</strong>
+        </article>
+        <article class="admin-stat-card">
+          <span>Net To Send</span>
+          <strong id="stat-pending-net" class="text-emerald">₹0</strong>
+        </article>
+        <article class="admin-stat-card">
+          <span>6% Fees Earned</span>
+          <strong id="stat-fees-earned" class="text-gold">₹0</strong>
+        </article>
+      </div>
+
+      <div class="admin-filters" role="tablist" aria-label="Filter withdrawals">
+        <button type="button" class="admin-filter-btn is-active" data-status="pending_24h">Pending (24h)</button>
+        <button type="button" class="admin-filter-btn" data-status="paid">Paid</button>
+        <button type="button" class="admin-filter-btn" data-status="rejected">Rejected</button>
+        <button type="button" class="admin-filter-btn" data-status="all">All</button>
+      </div>
+
+      <div id="admin-wd-list" class="admin-wd-list"></div>
+    </section>
+  </main>
+
+  <script src="js/admin.js" defer></script>
+</body>
+
+</html>

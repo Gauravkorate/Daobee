@@ -2099,3 +2099,205 @@ button:disabled {
     background: rgba(8, 11, 20, 0.9);
   }
 }
+
+/* ADMIN PAYOUT PANEL (/admin) */
+.admin-shell {
+  position: relative;
+  z-index: 1;
+  width: min(860px, 100%);
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+.admin-login-card {
+  max-width: 440px;
+  margin: 8vh auto 0;
+}
+
+.admin-brand {
+  margin-bottom: 1rem;
+}
+
+.admin-title {
+  margin: 0 0 0.35rem;
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+}
+
+.admin-topbar {
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  border-radius: var(--radius-md);
+  background: rgba(19, 24, 41, 0.9);
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-header-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.admin-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.admin-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.95rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-stat-card span {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.admin-stat-card strong {
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+}
+
+.admin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.admin-filter-btn {
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.admin-filter-btn.is-active {
+  background: var(--gold-dim);
+  border-color: var(--gold);
+  color: var(--gold-bright);
+}
+
+.admin-wd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.admin-wd-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-wd-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.admin-wd-head > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.admin-muted {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.admin-status-badge {
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-status-badge.status-pending_24h {
+  color: var(--gold-bright);
+  border-color: rgba(255, 184, 0, 0.5);
+  background: rgba(255, 184, 0, 0.12);
+}
+
+.admin-status-badge.status-paid {
+  color: var(--emerald);
+  border-color: rgba(56, 232, 176, 0.45);
+  background: rgba(56, 232, 176, 0.12);
+}
+
+.admin-status-badge.status-rejected {
+  color: var(--danger);
+  border-color: rgba(255, 107, 114, 0.45);
+  background: rgba(255, 107, 114, 0.12);
+}
+
+.admin-wd-money {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+
+.admin-pay-amount {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+}
+
+.admin-upi-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.admin-upi-code {
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-main);
+  font-size: 0.92rem;
+}
+
+.admin-wd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.15rem;
+}
+
+.admin-reject-btn {
+  color: var(--danger);
+  border-color: rgba(255, 107, 114, 0.35);
+}
+
+.admin-empty {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 2rem 1rem;
+}
+
+@media (max-width: 600px) {
+  .admin-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}
