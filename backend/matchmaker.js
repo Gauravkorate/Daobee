@@ -178,8 +178,26 @@ function createMatchmaker({ db, options = {} }) {
     return n;
   }
 
+  function getOnlinePlayerNames() {
+    const seen = new Set();
+    const names = [];
+    connectedLobby.forEach((client) => {
+      const clean = String(client.user?.name || '').trim().slice(0, 28);
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        names.push(clean);
+      }
+    });
+    return names.slice(-20).reverse();
+  }
+
   function broadcastRoomCounts() {
-    const payload = { type: 'room_counts', counts: getRoomCounts() };
+    const payload = {
+      type: 'room_counts',
+      counts: getRoomCounts(),
+      onlineNames: getOnlinePlayerNames(),
+      totalOnline: connectedLobby.size,
+    };
     connectedLobby.forEach((ws) => ws.send(payload));
   }
 
@@ -656,7 +674,7 @@ function createMatchmaker({ db, options = {} }) {
     userToSocket.set(ws.user.id, ws);
     connectedLobby.add(ws);
 
-    ws.send({ type: 'room_counts', counts: getRoomCounts() });
+    broadcastRoomCounts();
 
     ws.on('message', async (raw) => {
       let msg;
@@ -822,6 +840,7 @@ function createMatchmaker({ db, options = {} }) {
       }
       endPostCall(ws);
       handleCancelOrLeave(ws, true).catch(() => {});
+      broadcastRoomCounts();
     });
   }
 

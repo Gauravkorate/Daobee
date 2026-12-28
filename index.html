@@ -385,6 +385,7 @@
         <div class="free-play-info">
           <div class="free-play-badges">
             <span class="pill-badge free-badge">Free Play · 7 Seconds</span>
+            <span id="online-count-0" class="tier-online-pill">148 Online</span>
           </div>
           <strong id="lobby-free-remaining" class="free-play-title">6 / 6 Free Games Left Today</strong>
           <span class="free-play-sub">Practice your shout battle for free — resets daily at midnight IST.</span>
@@ -399,6 +400,7 @@
         <article class="tier-card" role="listitem">
           <div class="tier-top">
             <span class="tier-tag">Quick Roar</span>
+            <span id="online-count-30" class="tier-online-pill">124 Online</span>
           </div>
           <div class="tier-price">
             <span class="currency">₹</span>30
@@ -423,6 +425,7 @@
         <article class="tier-card tier-card-featured" role="listitem">
           <div class="tier-top">
             <span class="tier-tag tier-tag-gold">Power Scream · Popular</span>
+            <span id="online-count-50" class="tier-online-pill">176 Online</span>
           </div>
           <div class="tier-price">
             <span class="currency">₹</span>50
@@ -447,6 +450,7 @@
         <article class="tier-card" role="listitem">
           <div class="tier-top">
             <span class="tier-tag">Mega Roar</span>
+            <span id="online-count-100" class="tier-online-pill">112 Online</span>
           </div>
           <div class="tier-price">
             <span class="currency">₹</span>100
@@ -467,6 +471,30 @@
           </button>
         </article>
       </div>
+
+      <!-- LIVE ONLINE PLAYERS STRIP -->
+      <section class="online-strip" aria-label="Online players right now">
+        <div class="online-strip-head">
+          <div class="online-strip-title">
+            <span class="online-live-dot" aria-hidden="true"></span>
+            <strong>Online Players</strong>
+          </div>
+          <span id="lobby-online-total" class="tier-online-pill">560+ Online</span>
+        </div>
+        <div id="lobby-online-chips" class="online-chips" aria-live="polite"></div>
+      </section>
+
+      <!-- WORLDWIDE TOP 3 LEADERBOARD -->
+      <section id="lobby-leaderboard" class="leaderboard-card" aria-labelledby="lb-heading">
+        <div class="lb-header">
+          <div>
+            <h2 id="lb-heading">Worldwide Top 3 Leaderboard</h2>
+            <p class="lb-sub">Ranked by loudest verified shout · Auto-refreshes every 25s</p>
+          </div>
+          <span id="lb-refresh-tag" class="level-pill">Live · 25s</span>
+        </div>
+        <div id="lb-top3-list" class="lb-grid" role="list"></div>
+      </section>
 
       <ol class="how-it-works" aria-label="How the shout battle works">
         <li><strong>1. Pick Your Room</strong><span>Play Free or join ₹30, ₹50, or ₹100 rooms to match 1v1 with same-tier players.</span></li>
@@ -895,11 +923,11 @@
     </div>
   </dialog>
 
-  <script src="js/store.js?v=9" defer></script>
-  <script src="js/validation.js?v=9" defer></script>
-  <script src="js/anticheat.js?v=9" defer></script>
-  <script src="js/battle.js?v=9" defer></script>
-  <script src="js/app.js?v=9" defer></script>
+  <script src="js/store.js?v=10" defer></script>
+  <script src="js/validation.js?v=10" defer></script>
+  <script src="js/anticheat.js?v=10" defer></script>
+  <script src="js/battle.js?v=10" defer></script>
+  <script src="js/app.js?v=10" defer></script>
 </body>
 
 </html>

@@ -916,7 +916,7 @@
     handleServerMessage(msg) {
       switch (msg.type) {
         case 'room_counts':
-          this.callbacks.onRoomCounts?.(msg.counts);
+          this.callbacks.onRoomCounts?.(msg.counts, msg.onlineNames, msg.totalOnline);
           break;
 
         case 'wallet_updated':

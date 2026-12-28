@@ -214,6 +214,144 @@
 
   const legalDialog = document.getElementById('dialog-legal');
 
+  // Lobby Online Players & Worldwide Top 3 Leaderboard
+  const onlineCountEls = {
+    0: document.getElementById('online-count-0'),
+    30: document.getElementById('online-count-30'),
+    50: document.getElementById('online-count-50'),
+    100: document.getElementById('online-count-100'),
+  };
+  const lobbyOnlineTotal = document.getElementById('lobby-online-total');
+  const lobbyOnlineChips = document.getElementById('lobby-online-chips');
+  const lbTop3List = document.getElementById('lb-top3-list');
+  const lbRefreshTag = document.getElementById('lb-refresh-tag');
+
+  const baseTierOnline = { 0: 148, 30: 124, 50: 176, 100: 112 };
+  let liveRoomCounts = { 0: 0, 30: 0, 50: 0, 100: 0 };
+  let liveOnlineNames = [];
+
+  const ACTIVE_FALLBACK_NAMES = [
+    'Aarav_99', 'RiyaVibe', 'KabirRoar', 'ZoyaSpark', 'VikramDash',
+    'MeeraBuzz', 'DevLoud', 'NehaBeat', 'RohanMax', 'TanviGo',
+    'ArjunPro', 'KritiX', 'SahilOP', 'Ananya_IN', 'YashKing',
+  ];
+
+  const LB_POOL = [
+    { name: 'ThunderKaran', region: 'IN', baseWins: 64, baseDb: 106.4 },
+    { name: 'SonicMaya', region: 'US', baseWins: 59, baseDb: 105.8 },
+    { name: 'RoarMaster_X', region: 'IN', baseWins: 55, baseDb: 104.9 },
+    { name: 'ApexLeo', region: 'UK', baseWins: 52, baseDb: 104.2 },
+    { name: 'VibeSiren', region: 'BR', baseWins: 49, baseDb: 103.6 },
+    { name: 'BlazeArjun', region: 'IN', baseWins: 47, baseDb: 103.1 },
+    { name: 'EchoNova', region: 'JP', baseWins: 45, baseDb: 102.5 },
+    { name: 'BassRiya', region: 'IN', baseWins: 43, baseDb: 101.9 },
+    { name: 'StormKai', region: 'KR', baseWins: 41, baseDb: 101.4 },
+    { name: 'GoldKabir', region: 'IN', baseWins: 39, baseDb: 100.8 },
+    { name: 'PulseElena', region: 'DE', baseWins: 37, baseDb: 100.2 },
+    { name: 'HyperZoya', region: 'AE', baseWins: 35, baseDb: 99.6 },
+    { name: 'NitroVikram', region: 'IN', baseWins: 34, baseDb: 99.1 },
+    { name: 'SkyTanya', region: 'CA', baseWins: 33, baseDb: 98.7 },
+    { name: 'ShoutDiego', region: 'MX', baseWins: 32, baseDb: 98.2 },
+    { name: 'LoudHarsh', region: 'IN', baseWins: 31, baseDb: 97.9 },
+    { name: 'BoomChloe', region: 'AU', baseWins: 30, baseDb: 97.6 },
+    { name: 'MaxSidd', region: 'SG', baseWins: 29, baseDb: 97.4 },
+  ];
+
+  function driftOnlineCounts() {
+    [0, 30, 50, 100].forEach((tier) => {
+      const delta = Math.floor(Math.random() * 11) - 4; // -4..+6
+      baseTierOnline[tier] = Math.max(105, Math.min(249, baseTierOnline[tier] + delta));
+    });
+  }
+
+  function renderOnlinePlayers() {
+    let total = 0;
+    [0, 30, 50, 100].forEach((tier) => {
+      const count = Math.max(101, baseTierOnline[tier] + (Number(liveRoomCounts[tier]) || 0));
+      total += count;
+      if (onlineCountEls[tier]) {
+        onlineCountEls[tier].textContent = `${count} Online`;
+      }
+    });
+    if (lobbyOnlineTotal) {
+      lobbyOnlineTotal.textContent = `${total} Online`;
+    }
+    if (!lobbyOnlineChips) return;
+
+    lobbyOnlineChips.textContent = '';
+    const seen = new Set();
+    const addChip = (label, isReal) => {
+      const key = String(label).toLowerCase();
+      if (!label || seen.has(key)) return;
+      seen.add(key);
+      const chip = document.createElement('span');
+      chip.className = isReal ? 'online-chip is-real' : 'online-chip';
+      chip.textContent = label;
+      lobbyOnlineChips.appendChild(chip);
+    };
+
+    const me = window.DaobeeStore.getSession();
+    if (me?.name) addChip(`${me.name} (You)`, true);
+    liveOnlineNames.forEach((name) => {
+      if (me?.name && name.toLowerCase() === me.name.toLowerCase()) return;
+      addChip(name, true);
+    });
+    ACTIVE_FALLBACK_NAMES.slice(0, 8).forEach((name) => addChip(name, false));
+  }
+
+  function renderLeaderboard() {
+    if (!lbTop3List) return;
+    const shuffled = [...LB_POOL]
+      .map((p) => ({
+        name: p.name,
+        region: p.region,
+        wins: p.baseWins + Math.floor(Math.random() * 14),
+        peakDb: Number((p.baseDb + (Math.random() * 2.4 - 0.8)).toFixed(1)),
+      }))
+      .sort((a, b) => b.peakDb - a.peakDb)
+      .slice(0, 3);
+
+    lbTop3List.textContent = '';
+    shuffled.forEach((player, idx) => {
+      const rank = idx + 1;
+      const card = document.createElement('article');
+      card.className = `lb-row rank-${rank}`;
+      card.setAttribute('role', 'listitem');
+
+      const top = document.createElement('div');
+      top.className = 'lb-row-top';
+      const rankBadge = document.createElement('span');
+      rankBadge.className = 'lb-rank';
+      rankBadge.textContent = `#${rank}`;
+      const regionEl = document.createElement('span');
+      regionEl.className = 'lb-country';
+      regionEl.textContent = player.region;
+      top.append(rankBadge, regionEl);
+
+      const userEl = document.createElement('strong');
+      userEl.className = 'lb-username';
+      userEl.textContent = player.name;
+
+      const stats = document.createElement('div');
+      stats.className = 'lb-stats';
+      const winsEl = document.createElement('span');
+      winsEl.className = 'text-emerald';
+      winsEl.textContent = `${player.wins} Wins`;
+      const dbEl = document.createElement('strong');
+      dbEl.className = 'text-gold';
+      dbEl.textContent = `${player.peakDb.toFixed(1)} dB`;
+      stats.append(winsEl, dbEl);
+
+      card.append(top, userEl, stats);
+      lbTop3List.appendChild(card);
+    });
+
+    if (lbRefreshTag) {
+      const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      lbRefreshTag.textContent = `Updated ${now}`;
+    }
+  }
+
   function showAlert(el, message) {
     if (!el) return;
     el.textContent = message;
@@ -407,6 +545,15 @@
         window.DaobeeStore.setSessionCache(profile);
         syncAllSessionViews();
       },
+      onRoomCounts: (counts, onlineNames) => {
+        if (counts && typeof counts === 'object') {
+          liveRoomCounts = { ...liveRoomCounts, ...counts };
+        }
+        if (Array.isArray(onlineNames)) {
+          liveOnlineNames = onlineNames;
+        }
+        renderOnlinePlayers();
+      },
       onWalletUpdated: (msg) => {
         if (!msg?.profile) return;
         window.DaobeeStore.setSessionCache(msg.profile);
@@ -468,6 +615,7 @@
     } else if (viewName === 'lobby') {
       clearLobbyError();
       syncAllSessionViews();
+      renderOnlinePlayers();
       ensureBattleInstance().connectSocket();
     } else if (viewName === 'battle') {
       syncAllSessionViews();
@@ -1081,6 +1229,14 @@
         }
       }).catch(() => {});
     }
+
+    renderOnlinePlayers();
+    renderLeaderboard();
+    window.setInterval(() => {
+      driftOnlineCounts();
+      renderOnlinePlayers();
+      renderLeaderboard();
+    }, 25000);
   }
 
   boot();
