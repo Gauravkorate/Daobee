@@ -593,7 +593,7 @@ function createPgDatabase(connectionString, dataDir) {
     });
   }
 
-  async function createPaymentOrder({ orderId, userId, amount, provider = 'rupayx', paymentUrl = '' }) {
+  async function createPaymentOrder({ orderId, userId, amount, provider = 'upi_gateway', paymentUrl = '' }) {
     await ready;
     const now = new Date().toISOString();
     await pool.query(
@@ -645,7 +645,7 @@ function createPgDatabase(connectionString, dataDir) {
       await client.query(
         `INSERT INTO transactions (id, user_id, type, amount, label, ref_id, created_at)
          VALUES ($1, $2, 'credit', $3, $4, $5, $6)`,
-        [newId(), order.user_id, creditAmount, `RuPayX Deposit (${order.order_id})`, order.order_id, now],
+        [newId(), order.user_id, creditAmount, `UPI Deposit (${order.order_id})`, order.order_id, now],
       );
 
       return { ok: true, idempotent: false, profile: await queryUserProfile(client, order.user_id) };

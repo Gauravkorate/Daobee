@@ -4,7 +4,6 @@
 process.env.UPI_GATEWAY_BASE_URL = '';
 process.env.UPI_GATEWAY_API_KEY = '';
 process.env.UPI_GATEWAY_API_SECRET = '';
-process.env.RUPAYX_API_TOKEN = '';
 process.env.DATABASE_URL = '';
 
 const assert = require('assert');

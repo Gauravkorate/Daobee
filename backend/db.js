@@ -550,7 +550,7 @@ function createDatabase(dataDir, options = {}) {
     });
   }
 
-  function createPaymentOrder({ orderId, userId, amount, provider = 'rupayx', paymentUrl = '' }) {
+  function createPaymentOrder({ orderId, userId, amount, provider = 'upi_gateway', paymentUrl = '' }) {
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO payment_orders (order_id, user_id, amount, provider, status, payment_url, created_at)
@@ -589,7 +589,7 @@ function createDatabase(dataDir, options = {}) {
       db.prepare(`
         INSERT INTO transactions (id, user_id, type, amount, label, ref_id, created_at)
         VALUES (?, ?, 'credit', ?, ?, ?, ?)
-      `).run(newId(), order.user_id, creditAmount, `RuPayX Deposit (${order.order_id})`, order.order_id, now);
+      `).run(newId(), order.user_id, creditAmount, `UPI Deposit (${order.order_id})`, order.order_id, now);
 
       return { ok: true, idempotent: false, profile: getUserProfile(order.user_id) };
     });

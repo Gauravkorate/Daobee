@@ -11,18 +11,6 @@ const WITHDRAW_FEE_PCT = 6; // 6% platform service charge on withdrawals
 const PAYOUT_WINDOW_HOURS = 24;
 const ALLOWED_METHODS = ['UPI', 'Debit Card', 'Net Banking'];
 
-const ALLOWED_RUPAYX_HOSTS = new Set(['rupayex.net', 'www.rupayex.net']);
-
-function getRuPayXConfig() {
-  const token = String(process.env.RUPAYX_API_TOKEN || '').trim();
-  const baseUrl = String(process.env.RUPAYX_API_BASE_URL || 'https://rupayex.net/api').trim().replace(/\/+$/, '');
-  let statusPath = String(process.env.RUPAYX_STATUS_PATH || '/order-status').trim();
-  // Auto-normalize legacy placeholder path so existing Render env configs work immediately
-  if (!statusPath || statusPath === '/check-order-status') statusPath = '/order-status';
-  const webhookSecret = String(process.env.RUPAYX_WEBHOOK_SECRET || '').trim();
-  return { token, baseUrl, statusPath, webhookSecret };
-}
-
 function getUpiGatewayConfig() {
   const baseUrl = String(process.env.UPI_GATEWAY_BASE_URL || '').trim().replace(/\/+$/, '');
   const apiKey = String(process.env.UPI_GATEWAY_API_KEY || '').trim();
@@ -47,26 +35,8 @@ function isUpiGatewayConfigured() {
   return Boolean(isValidUpiGatewayBaseUrl(baseUrl) && apiKey.length > 0 && apiSecret.length > 0);
 }
 
-function isRuPayXConfigured() {
-  const { token } = getRuPayXConfig();
-  return token.length > 0;
-}
-
 function getActivePaymentMode() {
-  if (isUpiGatewayConfigured()) return 'upi_gateway';
-  if (isRuPayXConfigured()) return 'rupayx';
-  return 'sandbox';
-}
-
-function assertAllowedRuPayXUrl(urlString) {
-  const parsed = new URL(urlString);
-  if (parsed.protocol !== 'https:') {
-    throw new Error('Payment gateway URL must use HTTPS.');
-  }
-  if (!ALLOWED_RUPAYX_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error('Disallowed payment gateway host.');
-  }
-  return parsed.toString();
+  return isUpiGatewayConfigured() ? 'upi_gateway' : 'sandbox';
 }
 
 function generateOrderId() {
@@ -127,117 +97,6 @@ function createWithdrawalRequest({ amount, upiId }) {
     upiId: cleanUpi,
     refId,
   };
-}
-
-async function createRuPayXOrder({ amount, orderId, redirectUrl, customerMobile = '', remark1 = 'Daobee Deposit' }) {
-  const cfg = getRuPayXConfig();
-  if (!cfg.token) {
-    return { ok: false, error: 'RuPayX API token is not configured in .env.' };
-  }
-
-  const cleanAmount = Math.floor(Number(amount));
-  if (!Number.isSafeInteger(cleanAmount) || cleanAmount < MIN_DEPOSIT || cleanAmount > MAX_DEPOSIT) {
-    return { ok: false, error: `Deposit amount must be between ₹${MIN_DEPOSIT} and ₹${MAX_DEPOSIT}.` };
-  }
-
-  const endpoint = assertAllowedRuPayXUrl(`${cfg.baseUrl}/create-order`);
-  const form = new URLSearchParams();
-  form.set('user_token', cfg.token);
-  form.set('amount', String(cleanAmount));
-  form.set('order_id', String(orderId));
-  form.set('redirect_url', String(redirectUrl));
-  if (customerMobile) form.set('customer_mobile', String(customerMobile).slice(0, 15));
-  if (remark1) form.set('remark1', String(remark1).slice(0, 80));
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'X-Api-Token': cfg.token,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
-      body: form.toString(),
-      signal: AbortSignal.timeout(12000),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    const paymentUrl = (
-      data?.result?.payment_url ||
-      data?.payment_url ||
-      data?.data?.payment_url ||
-      data?.url ||
-      ''
-    );
-
-    if (!res.ok || !paymentUrl || (data?.status === false)) {
-      return {
-        ok: false,
-        error: data?.message || data?.msg || `RuPayX order creation failed (HTTP ${res.status}).`,
-      };
-    }
-
-    return {
-      ok: true,
-      mode: 'rupayx',
-      orderId,
-      amount: cleanAmount,
-      paymentUrl: String(paymentUrl),
-    };
-  } catch {
-    return { ok: false, error: 'Could not reach RuPayX payment gateway right now. Please try again.' };
-  }
-}
-
-async function checkRuPayXOrderStatus({ orderId }) {
-  const cfg = getRuPayXConfig();
-  if (!cfg.token) {
-    return { ok: false, paid: false, error: 'RuPayX API token is not configured.' };
-  }
-
-  const safePath = cfg.statusPath.startsWith('/') ? cfg.statusPath : `/${cfg.statusPath}`;
-  const endpoint = assertAllowedRuPayXUrl(
-    `${cfg.baseUrl}${safePath}?order_id=${encodeURIComponent(String(orderId))}`,
-  );
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'GET',
-      headers: {
-        'X-Api-Token': cfg.token,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (data?.order_id && String(data.order_id) !== String(orderId)) {
-      return { ok: false, paid: false, rawStatus: 'ORDER_MISMATCH', amount: 0, error: 'Order ID mismatch from gateway.' };
-    }
-
-    const rawStatus = String(
-      data?.payment_status ||
-      data?.trade_status ||
-      data?.result?.payment_status ||
-      data?.result?.txnStatus ||
-      data?.result?.status ||
-      data?.data?.payment_status ||
-      data?.data?.status ||
-      '',
-    ).toUpperCase();
-
-    const paid = ['SUCCESS', 'COMPLETED', 'PAID', 'SETTLED', 'SUCCESSFUL', 'CAPTURED'].includes(rawStatus);
-    const amount = Number(data?.amount || data?.result?.amount || data?.data?.amount || 0);
-
-    return {
-      ok: res.ok,
-      paid,
-      rawStatus,
-      amount,
-    };
-  } catch {
-    return { ok: false, paid: false, error: 'Could not verify order status with RuPayX.' };
-  }
 }
 
 function verifyWebhookHmac(rawBody, signatureHeader, webhookSecret) {
@@ -363,7 +222,6 @@ module.exports = {
   PAYOUT_WINDOW_HOURS,
   ALLOWED_METHODS,
   isUpiGatewayConfigured,
-  isRuPayXConfigured,
   getActivePaymentMode,
   getUpiGatewayConfig,
   generateOrderId,
@@ -372,7 +230,5 @@ module.exports = {
   createWithdrawalRequest,
   createUpiGatewayOrder,
   checkUpiGatewayOrderStatus,
-  createRuPayXOrder,
-  checkRuPayXOrderStatus,
   verifyWebhookHmac,
 };
