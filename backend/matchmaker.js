@@ -44,6 +44,8 @@ function createServerAntiCheatState() {
     reasonCode: '',
     reasonText: '',
     integrityScore: 100,
+    steadyLoudFrames: 0,
+    lastLoudDb: 0,
   };
 }
 
@@ -56,32 +58,55 @@ function evaluateTelemetryOnServer(state, packet, dtSec) {
   const clipRatio = clamp(Number(packet.clipRatio) || 0, 0, 1);
   const subBassRatio = clamp(Number(packet.subBassRatio) || 0, 0, 1);
   const vocalBandRatio = packet.vocalBandRatio === undefined ? 1 : clamp(Number(packet.vocalBandRatio) || 0, 0, 1);
+  const lowVocalRatio = packet.lowVocalRatio === undefined ? 0.5 : clamp(Number(packet.lowVocalRatio) || 0, 0, 1);
+  const spectralFlatness = packet.spectralFlatness === undefined ? 0.2 : clamp(Number(packet.spectralFlatness) || 0, 0, 1);
+  const dominantHz = packet.dominantHz === undefined ? 250 : clamp(Number(packet.dominantHz) || 0, 0, 8000);
   const spikeSharpness = Number(packet.spikeSharpness) || 0;
   const clarity = clamp(Number(packet.clarity) || 0, 0, 1);
   const harmonicCount = Math.max(0, Math.floor(Number(packet.harmonicCount) || 0));
   const competingPeaks = Math.max(0, Math.floor(Number(packet.competingPeaks) || 0));
 
+  // Constant-volume speaker/gadget drone detector (machine-flat loudness over ~1.3s)
+  if (currentDb >= 70 && Math.abs(currentDb - (state.lastLoudDb || 0)) <= 0.35 && clarity > 0.90) {
+    state.steadyLoudFrames = (state.steadyLoudFrames || 0) + 1;
+  } else {
+    state.steadyLoudFrames = 0;
+  }
+  state.lastLoudDb = currentDb;
+
   let reasonCode = '';
   let reasonText = '';
 
-  if (currentDb >= 52) {
-    if (clipRatio > 0.18 || (subBassRatio > 0.68 && currentDb > 64)) {
+  if (currentDb >= 48) {
+    if (clipRatio > 0.14 || (subBassRatio > 0.58 && currentDb > 58)) {
       reasonCode = 'mic-tamper';
-      reasonText = 'Mic blowing or tapping detected — use your voice only!';
-    } else if (spikeSharpness > 32 && clarity > 0.96 && harmonicCount <= 1 && competingPeaks === 0) {
+      reasonText = 'Mic blowing or tapping detected — use your real voice!';
+    } else if (dominantHz > 750 && lowVocalRatio < 0.16 && harmonicCount <= 2) {
+      reasonCode = 'whistle';
+      reasonText = 'Whistling detected — speak and shout with your real voice!';
+    } else if (
+      (spikeSharpness > 20 && clarity > 0.88 && harmonicCount <= 1 && competingPeaks === 0) ||
+      (state.steadyLoudFrames >= 14)
+    ) {
       reasonCode = 'synthetic-audio';
-      reasonText = 'Synthetic tone or speaker playback detected!';
+      reasonText = state.steadyLoudFrames >= 14
+        ? 'Constant speaker/gadget audio detected — use your real voice!'
+        : 'Speaker or synthetic tone detected — use your real voice!';
     } else if (competingPeaks >= 3 && clarity < 0.72) {
       reasonCode = 'multi-voice';
       reasonText = 'Multiple voices detected — only 1 player allowed!';
-    } else if (currentDb >= 54 && vocalBandRatio < 0.38 && clarity < 0.25) {
+    } else if (vocalBandRatio < 0.40 && clarity < 0.35) {
       reasonCode = 'non-voice';
-      reasonText = 'Non-voice noise detected — shout with your voice!';
+      reasonText = 'Non-voice sound detected — shout with your voice!';
+    } else if (clarity < 0.26 || (spectralFlatness > 0.55 && clarity < 0.42)) {
+      reasonCode = 'whisper';
+      reasonText = 'Whispering or breath noise does not count — shout out loud!';
     }
   }
 
   if (reasonCode) {
-    state.violationSec += dtSec;
+    const penaltyScale = (reasonCode === 'whisper' || reasonCode === 'non-voice') ? 0.35 : 1;
+    state.violationSec += dtSec * penaltyScale;
     state.reasonCode = reasonCode;
     state.reasonText = reasonText;
   } else {

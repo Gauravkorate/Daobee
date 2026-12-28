@@ -285,19 +285,37 @@ async function run() {
     assert.strictEqual(tamperRes.validForPeak, false);
     assert.strictEqual(tamperRes.reasonCode, 'mic-tamper');
 
-    // 3. Multi-voice overlap
+    // 3. Whistle (1800 Hz high narrow tone with zero low vocal-fold energy)
+    const stWhistle = createServerAntiCheatState();
+    const whistleRes = evaluateTelemetryOnServer(stWhistle, { currentDb: 86, dominantHz: 1800, lowVocalRatio: 0.04, harmonicCount: 1, vocalBandRatio: 0.92, clarity: 0.85 }, 0.1);
+    assert.strictEqual(whistleRes.validForPeak, false);
+    assert.strictEqual(whistleRes.reasonCode, 'whistle');
+
+    // 4. Whisper / unvoiced breath hiss into mic
+    const stWhisper = createServerAntiCheatState();
+    const whisperRes = evaluateTelemetryOnServer(stWhisper, { currentDb: 68, dominantHz: 900, lowVocalRatio: 0.35, spectralFlatness: 0.72, vocalBandRatio: 0.82, clarity: 0.15, harmonicCount: 0 }, 0.1);
+    assert.strictEqual(whisperRes.validForPeak, false);
+    assert.strictEqual(whisperRes.reasonCode, 'whisper');
+
+    // 5. Speaker / pure synthetic tone
+    const stSynth = createServerAntiCheatState();
+    const synthRes = evaluateTelemetryOnServer(stSynth, { currentDb: 91, dominantHz: 440, lowVocalRatio: 0.7, spikeSharpness: 30, clarity: 0.95, harmonicCount: 1, competingPeaks: 0 }, 0.1);
+    assert.strictEqual(synthRes.validForPeak, false);
+    assert.strictEqual(synthRes.reasonCode, 'synthetic-audio');
+
+    // 6. Multi-voice overlap
     const stMulti = createServerAntiCheatState();
     const multiRes = evaluateTelemetryOnServer(stMulti, { currentDb: 88, subBassRatio: 0.08, vocalBandRatio: 0.88, competingPeaks: 4, clarity: 0.45, harmonicCount: 2 }, 0.1);
     assert.strictEqual(multiRes.validForPeak, false);
     assert.strictEqual(multiRes.reasonCode, 'multi-voice');
 
-    // 4. Non-voice noise burst (clap / desk knock)
+    // 7. Non-voice noise burst (clap / desk knock)
     const stNoise = createServerAntiCheatState();
     const noiseRes = evaluateTelemetryOnServer(stNoise, { currentDb: 82, subBassRatio: 0.25, vocalBandRatio: 0.15, competingPeaks: 0, clarity: 0.1, harmonicCount: 0 }, 0.1);
     assert.strictEqual(noiseRes.validForPeak, false);
     assert.strictEqual(noiseRes.reasonCode, 'non-voice');
 
-    // 5. Sustained 3-frame peak resistance check (1-frame 110 dB spike cannot beat sustained 90 dB shout)
+    // 8. Sustained 3-frame peak resistance check (1-frame 110 dB spike cannot beat sustained 90 dB shout)
     const spikeWin = [40, 110, 40];
     const sustainedWin = [90, 90, 90];
     const spikePeak = spikeWin.reduce((a, b) => a + b, 0) / spikeWin.length;

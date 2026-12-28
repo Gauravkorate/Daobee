@@ -303,6 +303,7 @@
       this.remoteVideoState = '';
       this.isInitiator = false;
       this.makingOffer = false;
+      this.queuedAfterMedia = false;
       this.phase = 'matching';
 
       this.el.remoteVideo.hidden = true;
@@ -342,12 +343,36 @@
       }
 
       if (this.phase === 'matching') {
+        if (!this.hasRequiredMedia()) {
+          this.queuedAfterMedia = false;
+          this.el.matchingStatusText.textContent = 'Camera & Mic are mandatory to play face-to-face. Tap Camera & Mic ON below to start matching!';
+          this.setMediaPermissionNote('Allow both Camera and Microphone to join the live video shout battle.');
+        } else {
+          this.queuedAfterMedia = true;
+          this.sendWs({ type: 'join_queue', tier: this.tier.amount });
+        }
+      }
+    }
+
+    hasRequiredMedia() {
+      return Boolean(this.hasLiveCam && this.camEnabled && this.hasLiveMic && this.micEnabled);
+    }
+
+    tryAutoJoinQueueAfterMedia() {
+      if (this.phase === 'matching' && !this.queuedAfterMedia && this.hasRequiredMedia()) {
+        this.queuedAfterMedia = true;
+        this.setMediaPermissionNote('');
+        this.el.matchingStatusText.textContent = 'Camera & Mic ready! Searching for a same-tier challenger...';
         this.sendWs({ type: 'join_queue', tier: this.tier.amount });
       }
     }
 
     requestAiOpponent() {
       if (this.phase !== 'matching') return;
+      if (!this.hasRequiredMedia()) {
+        this.setMediaPermissionNote('Turn BOTH Camera and Mic ON first before starting a match!');
+        return;
+      }
       this.el.matchingStatusText.textContent = 'Starting server-arbitrated AI practice match...';
       this.sendWs({ type: 'play_bot', tier: this.tier.amount });
     }
@@ -589,10 +614,16 @@
           this.syncTrackToPeerConnection(videoTrack);
           this.setMediaPermissionNote('');
           this.syncMediaControlButtons();
+          this.tryAutoJoinQueueAfterMedia();
         } catch {
           this.setMediaPermissionNote('Camera permission blocked or no camera found. Click the site settings icon in your address bar to Allow Camera, then tap Camera again.');
           this.syncMediaControlButtons();
         }
+        return;
+      }
+
+      if (this.camEnabled && (this.phase === 'countdown' || this.phase === 'shouting')) {
+        this.setMediaPermissionNote('Camera and Mic must stay ON during a live match!');
         return;
       }
 
@@ -603,6 +634,7 @@
       this.el.localFallbackNote.textContent = this.camEnabled ? '' : 'Camera paused';
       this.setMediaPermissionNote('');
       this.syncMediaControlButtons();
+      this.tryAutoJoinQueueAfterMedia();
     }
 
     async toggleMic() {
@@ -632,10 +664,16 @@
           this.syncTrackToPeerConnection(audioTrack);
           this.setMediaPermissionNote('');
           this.syncMediaControlButtons();
+          this.tryAutoJoinQueueAfterMedia();
         } catch {
           this.setMediaPermissionNote('Microphone permission blocked or no mic found. Click the site settings icon in your address bar to Allow Microphone, then tap Mic again.');
           this.syncMediaControlButtons();
         }
+        return;
+      }
+
+      if (this.micEnabled && (this.phase === 'countdown' || this.phase === 'shouting')) {
+        this.setMediaPermissionNote('Camera and Mic must stay ON during a live match!');
         return;
       }
 
@@ -646,6 +684,7 @@
       }
       this.setMediaPermissionNote('');
       this.syncMediaControlButtons();
+      this.tryAutoJoinQueueAfterMedia();
     }
 
     /* ---------- WebRTC Face-to-Face Video Call ---------- */
@@ -1075,24 +1114,31 @@
           this.noiseFloorDbfs = clamp(median, -68, -40);
         }
 
-        // Vocal-band weighting (100-3400 Hz) so non-vocal rumble/hiss doesn't inflate dB
+        // Vocal-band weighting (100-3400 Hz) + sub-bass suppression so rumble/blowing/hiss don't inflate dB
         const sr = this.audioContext?.sampleRate || 48000;
         const binHz = sr / (this.freqData.length * 2);
+        const subMax = Math.min(this.freqData.length - 1, Math.floor(95 / binHz));
         const vMin = Math.max(1, Math.floor(100 / binHz));
         const vMax = Math.min(this.freqData.length - 1, Math.floor(3400 / binHz));
         const hMax = Math.min(this.freqData.length - 1, Math.floor(8000 / binHz));
+        let subE = 0;
         let vEnergy = 0;
         let tEnergy = 0;
         for (let b = 1; b <= hMax; b += 1) {
           const e = Math.pow(10, clamp(this.freqData[b], -120, 0) / 10);
           tEnergy += e;
+          if (b <= subMax) subE += e;
           if (b >= vMin && b <= vMax) vEnergy += e;
         }
         const vRatio = tEnergy > 1e-12 ? clamp(vEnergy / tEnergy, 0, 1) : 1;
+        const subRatio = (subE + vEnergy) > 1e-12 ? subE / (subE + vEnergy) : 0;
         const gatedDbfs = dbfs < this.noiseFloorDbfs + 5 ? this.noiseFloorDbfs : dbfs;
         const weightedRaw = 100 + gatedDbfs * 1.15;
-        const weightFactor = 0.72 + 0.28 * vRatio;
-        micDb = dbfs < this.noiseFloorDbfs + 5 ? 30 : clamp(30 + (weightedRaw - 30) * weightFactor, 30, 116);
+        const weightFactor = 0.65 + 0.35 * vRatio;
+        const blowFactor = subRatio > 0.55 ? 0.25 : 1;
+        micDb = dbfs < this.noiseFloorDbfs + 5
+          ? 30
+          : clamp(30 + (weightedRaw - 30) * weightFactor * blowFactor, 30, 116);
       }
 
       if (this.demoShoutActive) {
@@ -1119,6 +1165,9 @@
           clipRatio: 0,
           subBassRatio: 0,
           vocalBandRatio: 1,
+          lowVocalRatio: 0.5,
+          spectralFlatness: 0.2,
+          dominantHz: 250,
           spikeSharpness: 0,
           clarity: 0,
           harmonicCount: 0,

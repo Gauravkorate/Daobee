@@ -41,8 +41,8 @@
         };
       }
 
-      // Only run strict voice-integrity checks when the player is actively shouting (>= 52 dB)
-      if (!timeData || !freqDbData || !sampleRate || currentDb < 52) {
+      // Only run strict voice-integrity checks when sound reaches vocal activity (>= 48 dB)
+      if (!timeData || !freqDbData || !sampleRate || currentDb < 48) {
         this.violationSeconds = Math.max(0, this.violationSeconds - dt * 0.65);
         this.integrityScore = Math.round(clamp(100 - (this.violationSeconds / 1.6) * 100, 0, 100));
         return {
@@ -56,6 +56,9 @@
             clipRatio: 0,
             subBassRatio: 0,
             vocalBandRatio: 0,
+            lowVocalRatio: 0,
+            spectralFlatness: 0,
+            dominantHz: 0,
             spikeSharpness: 0,
             clarity: 0,
             harmonicCount: 0,
@@ -73,27 +76,40 @@
 
       // 2. Spectral band analysis:
       //    - sub-bass rumble/wind (0-95 Hz)
-      //    - human vocal band (100-3400 Hz)
+      //    - vocal-fold fundamental band (85-650 Hz)
+      //    - full human vocal band (100-3400 Hz)
       //    - high-frequency hiss/clicks (3400-8000 Hz)
       const binHz = sampleRate / (freqDbData.length * 2);
       const subMaxBin = Math.min(freqDbData.length - 1, Math.floor(95 / binHz));
+      const lowVocalMinBin = Math.max(1, Math.floor(85 / binHz));
+      const lowVocalMaxBin = Math.min(freqDbData.length - 2, Math.floor(650 / binHz));
       const voiceMinBin = Math.max(1, Math.floor(100 / binHz));
       const voiceMaxBin = Math.min(freqDbData.length - 2, Math.floor(3400 / binHz));
       const highMaxBin = Math.min(freqDbData.length - 1, Math.floor(8000 / binHz));
-      const peakSearchMaxBin = Math.min(freqDbData.length - 2, Math.floor(2400 / binHz));
+      const peakSearchMaxBin = voiceMaxBin;
 
       let subEnergy = 0;
       for (let b = 1; b <= subMaxBin; b += 1) {
         subEnergy += Math.pow(10, clamp(freqDbData[b], -120, 0) / 10);
       }
 
+      let lowVocalEnergy = 0;
+      for (let b = lowVocalMinBin; b <= lowVocalMaxBin; b += 1) {
+        lowVocalEnergy += Math.pow(10, clamp(freqDbData[b], -120, 0) / 10);
+      }
+
       let voiceEnergy = 0;
+      let logPowerSum = 0;
+      let voiceBinCount = 0;
       let dominantBin = voiceMinBin;
       let dominantDb = -120;
 
       for (let b = voiceMinBin; b <= voiceMaxBin; b += 1) {
         const db = clamp(freqDbData[b], -120, 0);
-        voiceEnergy += Math.pow(10, db / 10);
+        const linPower = Math.pow(10, db / 10);
+        voiceEnergy += linPower;
+        logPowerSum += Math.log(linPower + 1e-12);
+        voiceBinCount += 1;
         if (b <= peakSearchMaxBin && db > dominantDb) {
           dominantDb = db;
           dominantBin = b;
@@ -109,6 +125,10 @@
       const totalBand = subEnergy + voiceEnergy + highEnergy + 1e-12;
       const subBassRatio = subEnergy / totalLowMid;
       const vocalBandRatio = voiceEnergy / totalBand;
+      const lowVocalRatio = lowVocalEnergy / (lowVocalEnergy + voiceEnergy + 1e-12);
+      const arithMean = voiceEnergy / Math.max(1, voiceBinCount);
+      const geomMean = Math.exp(logPowerSum / Math.max(1, voiceBinCount));
+      const spectralFlatness = clamp(geomMean / (arithMean + 1e-12), 0, 1);
 
       // 3. Synthetic / pure-tone playback check (unnaturally sharp single-bin spike)
       const leftNeighbor = clamp(freqDbData[Math.max(voiceMinBin, dominantBin - 2)], -120, 0);
@@ -119,7 +139,7 @@
       // 4. Autocorrelation pitch clarity across human vocal fundamentals (85 Hz - 750 Hz)
       const clarity = computePitchClarity(timeData, sampleRate, 85, 750);
 
-      // 5. Collect strong spectral peaks across 100-2400 Hz, then find the single
+      // 5. Collect strong spectral peaks across 100-3400 Hz, then find the single
       // harmonic series (dominant peak may be the 1st-5th harmonic of true fundamental)
       // that explains the most of them. Leftover peaks belong to other voices/sources.
       const dominantHz = dominantBin * binHz;
@@ -159,22 +179,29 @@
       let reasonCode = '';
       let reasonText = '';
 
-      if (clipRatio > 0.18 || (subBassRatio > 0.68 && currentDb > 64)) {
+      if (clipRatio > 0.14 || (subBassRatio > 0.58 && currentDb > 58)) {
         reasonCode = 'mic-tamper';
-        reasonText = 'Mic blowing or tapping detected — use your voice only!';
-      } else if (spikeSharpness > 32 && clarity > 0.96 && harmonicCount <= 1 && competingInharmonicPeaks === 0) {
+        reasonText = 'Mic blowing or tapping detected — use your real voice!';
+      } else if (dominantHz > 750 && lowVocalRatio < 0.16 && harmonicCount <= 2) {
+        reasonCode = 'whistle';
+        reasonText = 'Whistling detected — speak and shout with your real voice!';
+      } else if (spikeSharpness > 20 && clarity > 0.88 && harmonicCount <= 1 && competingInharmonicPeaks === 0) {
         reasonCode = 'synthetic-audio';
-        reasonText = 'Synthetic tone or speaker playback detected!';
+        reasonText = 'Speaker or synthetic tone detected — use your real voice!';
       } else if (competingInharmonicPeaks >= 3 && clarity < 0.72) {
         reasonCode = 'multi-voice';
         reasonText = 'Multiple voices detected — only 1 player allowed!';
-      } else if (currentDb >= 54 && vocalBandRatio < 0.38 && clarity < 0.25) {
+      } else if (vocalBandRatio < 0.40 && clarity < 0.35) {
         reasonCode = 'non-voice';
-        reasonText = 'Non-voice noise detected — shout with your voice!';
+        reasonText = 'Non-voice sound detected — shout with your voice!';
+      } else if (clarity < 0.26 || (spectralFlatness > 0.55 && clarity < 0.42)) {
+        reasonCode = 'whisper';
+        reasonText = 'Whispering or breath noise does not count — shout out loud!';
       }
 
       if (reasonCode) {
-        this.violationSeconds += dt;
+        const penaltyScale = (reasonCode === 'whisper' || reasonCode === 'non-voice') ? 0.35 : 1;
+        this.violationSeconds += dt * penaltyScale;
         this.cleanSeconds = 0;
         this.lastWarningCode = reasonCode;
         this.lastWarningText = reasonText;
@@ -201,6 +228,9 @@
           clipRatio: Number(clipRatio.toFixed(4)),
           subBassRatio: Number(subBassRatio.toFixed(4)),
           vocalBandRatio: Number(vocalBandRatio.toFixed(4)),
+          lowVocalRatio: Number(lowVocalRatio.toFixed(4)),
+          spectralFlatness: Number(spectralFlatness.toFixed(3)),
+          dominantHz: Math.round(dominantHz),
           spikeSharpness: Number(spikeSharpness.toFixed(2)),
           clarity: Number(clarity.toFixed(4)),
           harmonicCount,
